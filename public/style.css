@@ -221,6 +221,13 @@ tbody tr:hover { background: rgba(255, 255, 255, .025); }
 .drop:hover { color: var(--bad); border-color: var(--bad); }
 .menu > .btn { width: 100%; justify-content: flex-start; margin-top: 4px; }
 
+/* ---- repair ---- */
+.log { margin: 0; padding: 8px 12px; min-height: 3.2em; background: var(--water-deep); border-radius: var(--radius); font-size: 12.5px; line-height: 1.7; color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.saying { white-space: pre-line; overflow-wrap: anywhere; }
+.diff { margin: 0 0 8px; padding: 8px 10px; overflow-x: auto; background: var(--water-deep); border-radius: var(--radius); font-size: 12.5px; line-height: 1.6; }
+.diff .at { color: var(--ink-3); }
+.plus { color: var(--ok); } .minus { color: var(--bad); }
+
 /* ---- add a project ---- */
 .add { width: min(40rem, calc(100vw - 24px)); height: min(38rem, calc(100dvh - 24px)); padding: 0; border: 1px solid var(--rail); border-radius: 10px; background: var(--hull); color: var(--ink); box-shadow: var(--shadow); }
 .add[open] { display: flex; flex-direction: column; gap: 12px; }
@@ -248,7 +255,7 @@ tbody tr:hover { background: rgba(255, 255, 255, .025); }
 .center { flex: 1; display: grid; place-content: center; grid-template-columns: min(30rem, calc(100% - 32px)); padding: 24px 0; overflow: auto; }
 
 @media (max-width: 1500px) { .pill .long { display: none; } }
-@media (max-width: 1180px) { .views .btn:not([aria-current]) span, .pill .long { display: none; } }
+@media (max-width: 1400px) { .views .btn:not([aria-current]) span, .pill .long { display: none; } }
 @media (max-width: 860px) {
   .topbar { flex-wrap: wrap; }
   .views { order: 9; width: 100%; margin: 0; padding: 0; border: 0; overflow-x: auto; }

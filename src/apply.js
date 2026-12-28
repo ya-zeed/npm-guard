@@ -14,7 +14,7 @@ import { inRange, sha, writeJson } from './util.js';
 
 const SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
 const NPM_LOCKS = ['package-lock.json', 'npm-shrinkwrap.json'];
-const INSTALL = { npm: 'npm install', pnpm: 'pnpm install', yarn: 'yarn install', 'yarn-berry': 'yarn install', bun: 'bun install' };
+export const INSTALL = { npm: 'npm install', pnpm: 'pnpm install', yarn: 'yarn install', 'yarn-berry': 'yarn install', bun: 'bun install' };
 const KEEP = 20;
 const fail = (status, code, detail) => Object.assign(new Error(code), { status, code, detail });
 
@@ -51,16 +51,16 @@ export function editJson(text, edits) {
   return cuts.reverse().reduce((s, [a, b, v]) => s.slice(0, a) + v + s.slice(b), text);
 }
 
-const parse = (text) => JSON.parse(text.replace(/^\uFEFF/, ''));
+export const parse = (text) => JSON.parse(text.replace(/^\uFEFF/, ''));
 /** Same indentation, line endings and final newline as the file had before. */
-function likeBefore(before, value) {
+export function likeBefore(before, value) {
   const eol = before.includes('\r\n') ? '\r\n' : '\n';
   const indent = /^[{[]\r?\n([ \t]+)/.exec(before.replace(/^\uFEFF/, ''))?.[1] ?? 2;
   return JSON.stringify(value, null, indent).replace(/\n/g, eol) + (/\n$/.test(before) ? eol : '');
 }
 
 /** The file as it is now. Links are refused: writing through one could end up outside the project. */
-async function readOwn(project, file) {
+export async function readOwn(project, file) {
   const full = path.join(project.dir, file);
   const root = await fs.realpath(config.projectsDir);
   const real = await fs.realpath(full);
@@ -68,7 +68,7 @@ async function readOwn(project, file) {
   return fs.readFile(full, 'utf8');
 }
 
-async function assertWritable(project, files) {
+export async function assertWritable(project, files) {
   try {
     for (const f of files) {
       await fs.access(path.join(project.dir, f), fs.constants.W_OK);
@@ -79,7 +79,7 @@ async function assertWritable(project, files) {
 const writeError = (e) => (e.code === 'EROFS' ? fail(403, 'read-only') : ['EACCES', 'EPERM'].includes(e.code) ? fail(403, 'no-write-access') : e);
 
 /** All files or none: if one cannot be written, those already written go back to what they were. */
-async function writeAll(project, changes) {
+export async function writeAll(project, changes) {
   const done = [];
   try {
     for (const c of changes) {
@@ -115,7 +115,8 @@ export async function hideApplied(id) {
   if (last) await writeJson(historyFile(id), [{ ...last, hidden: true }, ...rest]);
 }
 
-export async function applyUpdate(project, { updates = [], refresh = [], manager, force = false }) {
+/** @param quiet part of a longer repair, which has its own way back: leave no card on the page */
+export async function applyUpdate(project, { updates = [], refresh = [], manager, force = false, quiet = false }) {
   const isNpm = manager === 'npm';
   const manifests = new Map(); // file -> { before, edits }
   const manual = new Set();
@@ -190,8 +191,8 @@ export async function applyUpdate(project, { updates = [], refresh = [], manager
     next: writeLock ? [checked ? install : `${install} --force`] : [isNpm && trial.forced ? `${install} --force` : install, ...refreshCommands(manager, refresh, [])],
     files: changes.map((c) => ({ file: c.file, hash: sha(c.after) })),
   };
-  await writeJson(historyFile(project.id), [record, ...await history(project.id)].slice(0, KEEP));
-  return { applied: true, trial };
+  if (!quiet) await writeJson(historyFile(project.id), [record, ...await history(project.id)].slice(0, KEEP));
+  return { applied: true, trial, next: record.next };
 }
 
 /** Put the files back as they were before the last update. */

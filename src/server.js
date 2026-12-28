@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { addProjects, browse, hostPath, pickedProjects, removeProject } from './library.js';
 import { SCHEMA, analyze, loadGraph } from './analyze.js';
 import { simulate } from './simulate.js';
+import { diffOf, finishRun, override, readRun, restorePoint, saveRun, savePoint, startRun, undoRun } from './fix.js';
 import { applyUpdate, hideApplied, lastApplied, undoApplied } from './apply.js';
 import { FixFinder, impactOf } from './fixes.js';
 import { Aligner } from './align.js';
@@ -19,7 +20,7 @@ import { inRange, writeJson } from './util.js';
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
 const HEADERS = {
-  'content-security-policy': "default-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  'content-security-policy': "default-src 'self'; connect-src 'self' http://localhost:* http://127.0.0.1:*; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'same-origin',
 };
 
@@ -98,7 +99,7 @@ const routes = {
     const project = await projectById(id);
     const report = await readReport(id);
     if (!report) throw new ApiError(404, 'no-report');
-    return { ...report, changed: report.hash !== project.hash, applied: await lastApplied(project) };
+    return { ...report, host: hostPath(project.path), changed: report.hash !== project.hash, applied: await lastApplied(project) };
   },
   // Impact and release notes of moving one direct dependency to any version.
   'GET /api/projects/:id/update': async ({ id }, query) => {
@@ -144,12 +145,29 @@ const routes = {
   // The only routes that write to the user's files.
   'POST /api/projects/:id/apply': async ({ id }, _q, body) => {
     const { project, report, updates, refresh } = await updateRequest(id, body);
-    return serial(() => applyUpdate(project, { updates, refresh, manager: report.project.manager, force: body.force === true }));
+    return serial(() => applyUpdate(project, { updates, refresh, manager: report.project.manager, force: body.force === true, quiet: body.quiet === true }));
   },
   'POST /api/projects/:id/undo': async ({ id }, _q, body) => {
     const project = await projectById(id);
     return serial(() => undoApplied(project, body.force === true));
   },
+  // The repair is driven from the page, which talks to opencode on the user's computer. Here are the parts
+  // that need the files: save points, the way back, and what changed.
+  'GET /api/projects/:id/fix': async ({ id }) => ({ run: await readRun(id) }),
+  'POST /api/projects/:id/fix/start': async ({ id }, _q, body) => { const p = await projectById(id); return serial(() => startRun(p, body)); },
+  'POST /api/projects/:id/fix/save': async ({ id }, _q, body) => saveRun(id, body.run),
+  'POST /api/projects/:id/fix/point': async ({ id }) => { const p = await projectById(id); return serial(() => savePoint(p)); },
+  'POST /api/projects/:id/fix/restore': async ({ id }, _q, body) => { const p = await projectById(id); return serial(() => restorePoint(p, body.point)); },
+  'POST /api/projects/:id/fix/override': async ({ id }, _q, body) => {
+    const project = await projectById(id);
+    const report = await readReport(id);
+    if (!report) throw new ApiError(404, 'no-report');
+    return serial(() => override(project, report.plan.unfixable.override, Array.isArray(body.names) ? body.names : null));
+  },
+  'POST /api/projects/:id/fix/finish': async ({ id }) => { const p = await projectById(id); return serial(() => finishRun(p)); },
+  'POST /api/projects/:id/fix/undo': async ({ id }, _q, body) => { const p = await projectById(id); return serial(() => undoRun(p, body.force === true)); },
+  'GET /api/projects/:id/fix/scripts': async ({ id }) => { const p = await projectById(id); const all = [p.pkg, ...p.workspaces.map((w) => w.pkg)]; return { scripts: all.map((x) => x.scripts || {}), angular: all.map((x) => x.dependencies?.['@angular/core']).find(Boolean) || null }; },
+  'GET /api/projects/:id/fix/diff': async ({ id }) => { const p = await projectById(id); return { files: await serial(() => diffOf(p)) }; },
   'POST /api/projects/:id/applied/hide': async ({ id }) => { await hideApplied(id); return { ok: true }; },
 };
 

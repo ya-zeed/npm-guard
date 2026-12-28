@@ -13,7 +13,7 @@ import { scanUsage } from './usage.js';
 import { SEVERITIES, WEIGHT, compatible, diffType, writeJson } from './util.js';
 
 /** Raise this when the report's shape changes: older saved reports are then scanned again instead of shown. */
-export const SCHEMA = 3;
+export const SCHEMA = 4;
 
 export async function loadGraph(project) {
   const read = (f) => fs.readFile(path.join(project.dir, f), 'utf8');
@@ -369,9 +369,10 @@ function buildPlan({ graph, targetOf, packages, vulns, packs, db, finder, reach,
   // Malware is never updated in place: the package goes, whatever newer releases exist.
   const remove = [...hostile].map((name) => {
     const own = packages.filter((p) => p.pkg === name);
+    const via = [...new Set(vulns.filter((v) => v.name === name).flatMap((v) => v.directs))].filter((k) => !own.some((p) => p.key === k));
     return {
       name, resolves: vulns.filter((v) => v.name === name).map((v) => v.key), commands: own.flatMap((p) => removeCommands(manager, p.name, p.workspaces)),
-      via: [...new Set(vulns.filter((v) => v.name === name).flatMap((v) => v.directs))].filter((k) => !own.some((p) => p.key === k)),
+      via, viaCommands: via.flatMap((k) => { const p = pkgOf.get(k); return p ? removeCommands(manager, p.name, p.workspaces) : []; }),
     };
   });
 

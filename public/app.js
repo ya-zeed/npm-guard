@@ -5,9 +5,11 @@ import { card, mapView } from './canvas.js';
 import { inspect } from './inspector.js';
 import { toMarkdown } from './report.js';
 import { openAdd } from './add.js';
+import { fixTab } from './fix.js';
+import { live } from './doctor.js';
 
 const top = document.getElementById('top'), work = document.getElementById('work'), status = document.getElementById('status');
-const VIEWS = { map: () => [L('الخريطة', 'Map'), 'map'], plan: () => [L('خطة التحديث', 'Update plan'), 'list'], vulns: () => [L('الثغرات', 'Vulnerabilities'), 'shield'], packages: () => [L('المكتبات', 'Packages'), 'table'], alerts: () => [L('تنبيهات', 'Warnings'), 'bell'] };
+const VIEWS = { map: () => [L('الخريطة', 'Map'), 'map'], fix: () => [L('أصلحه لي', 'Fix it for me'), 'wrench'], plan: () => [L('خطة التحديث', 'Update plan'), 'list'], vulns: () => [L('الثغرات', 'Vulnerabilities'), 'shield'], packages: () => [L('المكتبات', 'Packages'), 'table'], alerts: () => [L('تنبيهات', 'Warnings'), 'bell'] };
 
 let projects = [];
 let report = null;
@@ -183,11 +185,11 @@ function verdict(r) {
   const fixes = r.plan.remove.length + r.plan.refresh.names.length + r.plan.minor.items.length + r.plan.major.items.length + r.plan.unfixable.items.length;
   return h(`section.notice.tone-${tone}`, {}, h('div', {}, h('strong', {}, title), h('p', {}, text)),
     r.vulns.length > 0 && h('div.row', {}, SEV.filter((s) => r.severity[s]).map((s) => sev(s, r.severity[s]))),
-    fixes > 0 && nav.view !== 'plan' && h('a.btn', { href: viewHref('plan') }, icon('wrench'), L('كيف أحلها', 'How to fix it')));
+    fixes > 0 && nav.view !== 'fix' && h('a.btn.main', { href: viewHref('fix') }, icon('wrench'), L('أصلحه لي', 'Fix it for me')));
 }
 function sourceNotes(r) {
   const out = [];
-  if (r.changed) out.push([L('مشروعك تغيّر بعد هذا الفحص. أعد الفحص عشان تشوف الوضع الحالي.', 'The project changed after this scan. Scan again to see where it stands now.')]);
+  if (r.changed && live.id !== r.id) out.push([L('مشروعك تغيّر بعد هذا الفحص. أعد الفحص عشان تشوف الوضع الحالي.', 'The project changed after this scan. Scan again to see where it stands now.')]);
   if (!r.sources.npm.ok && r.verdict !== 'incomplete') out.push([L('جزء من فحص الثغرات ما اكتمل، فالأرقام قد تكون أقل من الواقع.', 'Part of the vulnerability lookup failed, so these numbers may be too low.'), r.sources.npm.error]);
   if (!r.sources.osv.ok) out.push([L('ما قدرنا نفحص قائمة الحزم الخبيثة في OSV.dev. النتائج من قاعدة npm الرسمية فقط.', 'The malicious-package list at OSV.dev could not be checked. Findings come from npm’s own database only.'), r.sources.osv.error]);
   if (r.sources.registry.failed.length) out.push([L(`ما وصلتنا بيانات ${count(r.sources.registry.failed.length, 'pkg')} من npm، فاقتراحات تحديثها ناقصة.`, `Version data for ${count(r.sources.registry.failed.length, 'pkg')} did not load, so their update advice is incomplete.`), r.sources.registry.failed.slice(0, 10).join(', ')]);
@@ -204,7 +206,7 @@ async function project(id, key, to, mine) {
   if (shown !== `${id}/${nav.view}`) {
     shown = `${id}/${nav.view}`;
     map = nav.view === 'map' ? mapView(r) : null;
-    const body = { plan: planTab, vulns: vulnsTab, packages: packagesTab, alerts: alertsTab }[nav.view];
+    const body = { fix: fixTab, plan: planTab, vulns: vulnsTab, packages: packagesTab, alerts: alertsTab }[nav.view];
     stage(verdict(r), sourceNotes(r), map ? map.el : h('div.page', { tabindex: -1 }, h('div.in', {}, body(r, id))));
   }
   work.classList.toggle('has-inspector', Boolean(key));
@@ -243,6 +245,7 @@ async function route() {
   }
 }
 // Files were written: scan again, and show what is left to do at the top of the plan.
+document.addEventListener('repair-ended', ({ detail: id }) => { if (nav.id === id) { nav.view = 'fix'; startScan(id); } else if (!nav.id) route(); });
 document.addEventListener('project-written', ({ detail: id }) => { if (nav.id === id) { nav.view = 'plan'; startScan(id); } });
 addEventListener('hashchange', route);
 applyLang();
