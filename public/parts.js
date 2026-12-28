@@ -16,11 +16,24 @@ export const toneOf = (list) => (!list.length ? 'ok' : ['critical', 'high'].incl
 export const vulnsOf = (r, p) => r.vulns.filter((v) => p.ownVulns.includes(v.key) || p.nestedVulns.includes(v.key));
 export const also = (items) => [...new Set(items.flatMap((i) => i.also || []))];
 
-export function moveRow(i, id) {
-  return h('div.move', {}, h('span.grow.row', {}, h('a.pkg', { href: `${pkgHref(id, i.key)}/${i.to}` }, i.name), diffTag(i.kind), !i.prod && h('span.chip', {}, L('للتطوير فقط', 'dev only'))),
+/** What a group of linked packages is called: the framework it belongs to, not whichever package comes first. */
+export function groupTitle(g) {
+  const lead = [['@angular/core', 'Angular'], ['next', 'Next.js'], ['react', 'React'], ['vue', 'Vue'], ['vite', 'Vite'], ['jest', 'Jest'], ['eslint', 'ESLint']].find(([n]) => g.items.some((i) => i.name === n));
+  const i = g.items.find((x) => x.name === lead?.[0]) || g.items[0];
+  return { name: lead?.[1] || i.name, from: i.from, to: i.to };
+}
+/** Notes that go with the command of a linked group. */
+export function groupNotes(g, npm) {
+  return [
+    npm && g.commands.some((c) => c.includes('--force')) && h('p.small.soft', {}, L('حطينا ', 'The command has '), h('code', {}, '--force'), L(' لأن npm يقارن بالنسخ القديمة ويرفض، مع إن النسخ الجديدة مختارة عشان تتوافق مع بعض. جرّبها بالزر قبل. ولو وقف npm برسالة ', ' because npm compares against the old versions and refuses, although the new ones were chosen to fit each other. Use the button to try it first. If npm stops with '), h('code', {}, 'Cannot read properties of null'), L('، حدّثه:', ', update npm:'), ' ', h('code', {}, 'npm install -g npm@11')),
+    g.guide?.length > 0 && h('div.note.stack.tight', {}, h('strong', {}, L('Angular له طريقة رسمية تعدّل كودك معها', 'Angular has an official way that also migrates your code')), h('p.small', {}, L('ننصح بها بدل الأمر اللي فوق: إصدار رئيسي واحد كل مرة، وتأكد إن المشروع يشتغل قبل اللي بعده. بعد ما تخلص، افحص المشروع من جديد عشان يبين لك اللي باقي.', 'Prefer it to the command above: one major at a time, checking that the project runs before the next. When done, scan again to see what is left.')), g.guide.map(command)),
+  ];
+}
+
+export function moveRow(i, id, inGroup) {
+  return h('div.move', {}, h('span.grow.row', {}, h('a.pkg', { href: `${pkgHref(id, i.key)}/${i.to}` }, i.name), inGroup && !i.resolves.length ? h('span.chip', {}, L('تتحرك معها', 'moves along')) : diffTag(i.kind), !i.prod && h('span.chip', {}, L('للتطوير فقط', 'dev only'))),
     move(i.from, i.to), i.resolves.length > 0 && h('span.small.soft', {}, L(`يحل ${count(i.resolves.length, 'vuln')}`, `fixes ${count(i.resolves.length, 'vuln')}`)),
-    i.introduces?.length > 0 && h('span.small.sev.moderate', {}, icon('moderate'), L(`ويضيف ${count(i.introduces.length, 'vuln')}`, `adds ${count(i.introduces.length, 'vuln')}`)),
-    i.conflicts?.length > 0 && h('span.small.sev.moderate', {}, icon('moderate'), L('يتعارض مع ', 'conflicts with '), h('span.mono', {}, i.conflicts.slice(0, 3).join(', '))));
+    i.introduces?.length > 0 && h('span.small.sev.moderate', {}, icon('moderate'), L(`ويضيف ${count(i.introduces.length, 'vuln')}`, `adds ${count(i.introduces.length, 'vuln')}`)));
 }
 
 export function trial(id, body, label, main) {
@@ -35,7 +48,7 @@ export function trial(id, body, label, main) {
 }
 export function trialResult(s) {
   if (!s.ok) {
-    return h('div.note.tone-bad.stack.tight', {}, h('p', {}, s.code === 'ERESOLVE' ? L('التحديث يتعارض مع مكتبة ثانية عندك. لازم تحدّثهم مع بعض. التفاصيل من npm:', 'This update conflicts with another package you use; they have to move together. Details from npm:') : L('npm ما قدر يطبق التحديث. التفاصيل:', 'npm could not apply the update. Details:')), h('pre.small', {}, s.message.slice(0, 1500)));
+    return h('div.note.tone-bad.stack.tight', {}, h('p', {}, s.code === 'ERESOLVE' ? L('فيه مكتبات عندك ما تتوافق مع بعض، وnpm رفض يطبق التحديث.', 'Some of your packages do not fit each other, and npm refused the update.') : s.code === 'TIMEOUT' ? L('npm أخذ وقت طويل فوقفناه. جرّب مرة ثانية.', 'npm took too long, so it was stopped. Try again.') : L('npm ما قدر يطبق التحديث.', 'npm could not apply the update.')), h('details', {}, h('summary', {}, L('رسالة npm', 'Message from npm')), h('pre.small.wrap', {}, s.message.slice(0, 1500))));
   }
   const names = (list, f) => h('ul.stack.tight.small', {}, list.slice(0, 200).map((x) => h('li.row', {}, f(x))));
   const fold = (title, n, body) => n > 0 && h('details', {}, h('summary', {}, `${title}: ${n}`), body);

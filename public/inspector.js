@@ -1,6 +1,6 @@
 /** The side panel: one package, with its update, release notes and vulnerabilities. */
 import { L, api, command, count, date, errorText, h, icon, inline, markdown, pkgIcon } from './ui.js';
-import { chain, diffTag, good, howToFix, move, nav, pkgHref, sev, toneOf, trial, vulnCard, vulnsOf } from './parts.js';
+import { groupNotes, chain, diffTag, good, howToFix, move, nav, pkgHref, sev, toneOf, trial, vulnCard, vulnsOf } from './parts.js';
 
 let openTab = 'update';
 
@@ -83,12 +83,12 @@ function updateView(r, id, p, to, u) {
 
   const deps = impact.deps;
   const changedDeps = deps.added.length + deps.removed.length + deps.changed.length;
-  const upd = { updates: [{ key: p.key, to }, ...u.together.map((x) => ({ key: x.key, to: x.to }))], refresh: item?.also || [] };
+  const upd = { updates: [{ key: p.key, to }, ...u.together.map((x) => ({ key: x.key, to: x.to }))], refresh: u.also };
   return [
     h('section.stack', {}, h('div.row.between', {}, h('h3', {}, L('كيف تحدّثها', 'How to update')), h('label.row', {}, L('إلى النسخة', 'to version'), choose)),
       h('div.row', {}, move(p.installed, to), diffTag(impact.diff), item && h('span.sev.good', {}, icon('good'), L(`يحل ${count(item.resolves.length, 'vuln')}`, `Fixes ${count(item.resolves.length, 'vuln')}`)), t?.date && h('span.small.soft', {}, `${L('نُشرت', 'Released')} ${date(t.date)}`)),
-      u.together.length > 0 && h('p', {}, L('لازم تتحدث معها في نفس الأمر: ', 'Has to move in the same command: '), u.together.map((x) => [h('span.pkg', {}, x.name), ' ', move(x.from, x.to), ' '])),
-      u.commands.map(command), trial(id, upd)),
+      u.together.length > 0 && h('details', { open: u.together.length <= 4 }, h('summary', {}, L(`لازم تتحدث معها في نفس الأمر: ${count(u.together.length, 'pkg')}`, `Has to move in the same command: ${count(u.together.length, 'pkg')}`)), h('ul.stack.tight.small', {}, u.together.map((x) => h('li.row', {}, h('span.pkg', {}, x.name), move(x.from, x.to))))),
+      u.commands.map(command), groupNotes(u, r.project.manager === 'npm'), trial(id, upd)),
     h('section.stack', {}, h('h3', {}, L('وش بيتأثر', 'What it affects')),
       risks.length ? h('div.note.tone-wait', {}, h('ul.bul.stack.tight', {}, risks.map((x) => h('li', {}, x)))) : h('div.note.tone-ok', {}, L('ما لقينا تعارض مع مكتباتك ولا مع نسخة Node.', 'No conflict found with your other packages or Node version.')),
       usageBlock(p),

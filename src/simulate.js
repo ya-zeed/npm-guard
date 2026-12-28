@@ -34,11 +34,28 @@ export async function simulate(project, { updates = [], refresh = [] }) {
       base = await readTree(dir, project);
     }
 
+    // npm can refuse a valid update because of the old versions in the lockfile, and it stops at the first
+    // pair that disagrees. With --force it carries on; what really disagrees is reported from the result.
+    let forced = false;
+    const crash = (e) => /Cannot read propert/.test(e.message);
+    const run = async (args) => {
+      const files = ['package-lock.json', 'package.json', ...project.workspaces.map((w) => path.join(w.path, 'package.json'))].map((f) => path.join(dir, f));
+      const before = await Promise.all(files.map((f) => fs.readFile(f)));
+      const reset = async () => { for (const [i, f] of files.entries()) await fs.writeFile(f, before[i]); };
+      try { return await npm(args, dir); } catch (e) { if (e.code !== 'ERESOLVE' && !crash(e)) throw e; }
+      forced = true;
+      await reset();
+      try { return await npm([...args, '--force'], dir); } catch (e) { if (!crash(e)) throw e; }
+      // npm 10 can crash while weighing peers. Skip that once, then let a normal install put them in place.
+      await reset();
+      await npm([...args, '--legacy-peer-deps'], dir);
+      return npm(['install', '--force'], dir);
+    };
     try {
       const byFolder = new Map();
       for (const u of updates) for (const w of u.workspaces) (byFolder.get(w.path) || byFolder.set(w.path, []).get(w.path)).push(`${u.name}@${u.pkg !== u.name ? `npm:${u.pkg}@` : ''}${u.target}`);
-      for (const [folder, specs] of byFolder) await npm(['install', ...specs, ...(folder === '.' ? [] : ['-w', folder])], dir);
-      if (refresh.length) await npm(['update', ...refresh], dir);
+      for (const [folder, specs] of byFolder) await run(['install', ...specs, ...(folder === '.' ? [] : ['-w', folder])]);
+      if (refresh.length) await run(['update', ...refresh]);
     } catch (e) {
       return { ok: false, code: e.code, message: e.message, exact: isNpm, dropped };
     }
@@ -49,7 +66,7 @@ export async function simulate(project, { updates = [], refresh = [] }) {
     const diff = diffTrees(base, after);
     const known = peerConflicts(base);
     return {
-      ok: true, exact: isNpm, dropped, ...diff,
+      ok: true, exact: isNpm, forced, dropped, ...diff,
       checked: dbA.sources.npm.ok && dbB.sources.npm.ok,
       conflicts: [...peerConflicts(after)].filter(([k]) => !known.has(k)).map(([, v]) => v),
       before: A.size, after: B.size,

@@ -173,6 +173,8 @@ code, pre, .mono { font-family: var(--font-mono); font-size: .94em; direction: l
 .move + .move { border-top: 1px solid var(--rail-soft); }
 .move .grow { flex: 1 1 13rem; }
 .cmd { display: grid; grid-template-columns: minmax(0, 1fr) auto; background: var(--water-deep); border: 1px solid var(--rail-soft); border-radius: var(--radius); direction: ltr; align-items: start; }
+.wrap { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.group { padding: 14px; border: 1px solid var(--rail-soft); border-radius: 8px; }
 .cmd pre { margin: 0; padding: 8px 12px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; }
 .cmd .btn { margin: 4px; min-height: 28px; padding: 0 9px; font-size: 13px; }
 .out:empty { display: none; }

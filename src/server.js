@@ -7,11 +7,13 @@ import { config } from './config.js';
 import { addProjects, browse, hostPath, pickedProjects, removeProject } from './library.js';
 import { SCHEMA, analyze, loadGraph } from './analyze.js';
 import { simulate } from './simulate.js';
-import { impactOf } from './fixes.js';
+import { FixFinder, impactOf } from './fixes.js';
+import { Aligner } from './align.js';
+import { AdvisoryDb } from './advisories.js';
 import { getPackument, getPackuments } from './registry.js';
-import { refreshCommands, updateCommands, isSafeName, isSafeVersion } from './commands.js';
+import { angularSteps, refreshCommands, updateCommands, isSafeName, isSafeVersion } from './commands.js';
 import { whatsNew } from './changelog.js';
-import { writeJson } from './util.js';
+import { inRange, writeJson } from './util.js';
 
 const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
@@ -107,18 +109,29 @@ const routes = {
     const pack = await getPackument(p.pkg, true);
     if (!semver.valid(to) || !pack.versions[to]) throw new ApiError(400, 'bad-version');
     const { graph } = await loadGraph(project);
-    const { packs } = await getPackuments(new Set([...graph.nodes.values()].filter((n) => n.source === 'registry').map((n) => n.name)));
+    const { packs } = await getPackuments(new Set([...graph.nodes.values()].filter((n) => n.source === 'registry').map((n) => n.name)), new Set(report.packages.map((x) => x.pkg)));
     packs.set(p.pkg, pack);
     const impact = impactOf(graph, packs, p.pkg, p.installed, to, project.node);
-    // Packages that only accept the old version have to move in the same command (react and react-dom, for example).
-    const together = impact.blockedBy.filter((b) => b.direct && b.compatibleLatest)
-      .flatMap((b) => report.packages.filter((x) => x.pkg === b.name && x.installed === b.version).map((x) => ({ p: x, to: b.compatibleLatest })));
-    const planned = [...report.plan.minor.items, ...report.plan.major.items].find((i) => i.key === p.key && i.to === to);
+    // Linked packages have to move in the same command. The plan already knows the group for its own version.
+    const groups = [...report.plan.major.groups, ...report.plan.minor.groups, ...report.plan.routineMinor.groups, ...report.plan.routineMajor.groups];
+    const group = groups.find((g) => g.items.some((i) => i.key === p.key && i.to === to));
+    let moves = group?.items;
+    if (!moves) {
+      const aligner = new Aligner({ packages: report.packages, packs, finder: new FixFinder(packs, new AdvisoryDb(), new Set()), minAgeDays: config.minReleaseAgeDays });
+      const state = aligner.byKey.has(p.key) && aligner.settle(new Map(aligner.start).set(p.key, to), { fixed: new Set([p.key]) });
+      moves = report.packages.filter((x) => x.key === p.key || (state && state.has(x.key) && state.get(x.key) !== x.installed))
+        .map((x) => ({ key: x.key, name: x.name, from: x.installed, to: x.key === p.key ? to : state.get(x.key) }));
+    }
+    const together = moves.filter((i) => i.key !== p.key).map(({ key, name, from, to: next }) => ({ key, name, from, to: next }));
+    const moving = new Map(together.map((x) => [x.name, x.to]));
+    impact.blockedBy = impact.blockedBy.filter((b) => !(b.direct && moving.has(b.name)));
+    impact.needs = impact.needs.filter((n) => !(moving.has(n.name) && inRange(moving.get(n.name), n.range)));
+    const rows = new Map(report.packages.map((x) => [x.key, x]));
     return {
-      impact,
-      together: together.map((x) => ({ key: x.p.key, name: x.p.name, from: x.p.installed, to: x.to })),
-      commands: updateCommands(graph.manager, [{ p, to }, ...together].map((x) => ({ name: x.p.name, pkg: x.p.pkg, target: x.to, workspaces: x.p.workspaces })))
-        .concat(planned?.also.length && graph.manager !== 'yarn' ? refreshCommands(graph.manager, planned.also, []) : []),
+      impact, together,
+      also: [...new Set(moves.flatMap((i) => i.also || []))],
+      commands: group?.commands || updateCommands(graph.manager, moves.map((i) => ({ name: i.name, pkg: rows.get(i.key).pkg, target: i.to, workspaces: rows.get(i.key).workspaces })), { linked: moves.length > 1 }),
+      guide: angularSteps(graph.manager, moves),
       versions: Object.keys(pack.versions).filter((v) => semver.gt(v, p.installed) && !semver.prerelease(v)).sort(semver.rcompare).slice(0, 150),
       news: await whatsNew(pack, p.installed, to),
     };

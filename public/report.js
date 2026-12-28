@@ -27,7 +27,10 @@ export function toMarkdown(r, alertText) {
   if (plan.minor.items.length) out.push(`### ${++n}. ${L('تحديثات متوافقة', 'Compatible updates')} (${fixes(plan.minor.resolves.length)})`, '', ...plan.minor.items.map((i) => `- \`${i.name}\` ${i.from} → ${i.to}`), '', code(plan.minor.commands), '');
   if (plan.major.items.length) {
     out.push(`### ${++n}. ${L('تحديثات كبيرة', 'Major updates')} (${fixes(plan.major.resolves.length)})`, '');
-    for (const i of plan.major.items) out.push(`- \`${i.name}\` ${i.from} → ${i.to}`, '', code(i.commands), '');
+    for (const g of plan.major.groups) out.push(...g.items.map((i) => `- \`${i.name}\` ${i.from} → ${i.to}`), '', code(g.commands), '', ...(g.guide.length ? [L('الطريقة الرسمية لـ Angular، وتعدّل الكود معها (ننصح بها):', 'The official Angular route, which also migrates your code (preferred):'), '', code(g.guide), ''] : []));
+  }
+  if (plan.blocked.length) {
+    out.push(`### ${++n}. ${L('تحديثات فيه مكتبة توقفها', 'Updates another package holds back')}`, '', ...plan.blocked.map((b) => `- \`${b.name}\` ${b.from} → ${b.to}${b.by ? ` (\`${b.by.name}@${b.by.version}\` ${L('تتطلب', 'requires')} \`${b.by.needs} ${b.by.range}\`)` : ''}`), '');
   }
   if (plan.unfixable.items.length) {
     out.push(`### ${++n}. ${L('بدون تحديث مباشر', 'No direct update')}`, '', ...plan.unfixable.items.map((i) => `- \`${i.name}\` ${i.id} (${sevs[i.severity]})`), '');

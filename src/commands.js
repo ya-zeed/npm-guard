@@ -4,14 +4,25 @@ const VERSION = /^\d+\.\d+\.\d+[\w.+-]*$/;
 export const isSafeName = (n) => typeof n === 'string' && n.length < 215 && SAFE.test(n);
 export const isSafeVersion = (v) => typeof v === 'string' && VERSION.test(v);
 
-/** Move direct dependencies to exact targets, keeping their section and range style. */
-export function updateCommands(manager, items) {
+/**
+ * Move direct dependencies to exact targets, keeping their section and range style.
+ * `linked` packages demand matching versions of each other, and npm refuses to move them one by one, so
+ * they go into a single npm command even when some are pinned and some are not. npm also trips over the
+ * old versions in the lockfile, so it needs --force; the versions themselves are known to fit.
+ */
+export function updateCommands(manager, items, { linked = false, force = linked } = {}) {
   const groups = new Map();
   for (const it of items.filter((x) => isSafeName(x.name) && isSafeName(x.pkg) && isSafeVersion(x.target))) {
     for (const w of it.workspaces) {
       if (w.path !== '.' && !isSafeName(w.name)) continue;
-      const key = [w.path, manager === 'npm' ? '' : w.kind, w.exact].join('|');
+      const key = linked && manager === 'npm' ? w.path : [w.path, manager === 'npm' ? '' : w.kind, w.exact].join('|');
       (groups.get(key) || groups.set(key, { w, items: [] }).get(key)).items.push(it);
+    }
+  }
+  if (linked && manager === 'npm') {
+    for (const g of groups.values()) {
+      const pinned = g.items.filter((it) => it.workspaces.some((w) => w.path === g.w.path && w.exact)).length;
+      g.w = { ...g.w, exact: pinned * 2 > g.items.length };
     }
   }
   return [...groups.values()].map(({ w, items: list }) => {
@@ -24,9 +35,21 @@ export function updateCommands(manager, items) {
       case 'yarn': return `yarn ${root ? '' : `workspace ${w.name} `}upgrade ${at(w.exact ? '' : '^')}`;
       case 'yarn-berry': return `yarn ${root ? '' : `workspace ${w.name} `}up ${at(w.exact ? '' : '^')}`;
       case 'bun': return `${root ? '' : `cd ${w.path} && `}bun add ${w.kind === 'dev' ? '-d ' : w.kind === 'optional' ? '--optional ' : w.kind === 'peer' ? '--peer ' : ''}${w.exact ? '-E ' : ''}${at('')}`;
-      default: return `npm install ${w.exact ? '-E ' : ''}${at('')}${root ? '' : ` -w ${w.path}`}`;
+      default: return `npm install ${force ? '--force ' : ''}${w.exact ? '-E ' : ''}${at('')}${root ? '' : ` -w ${w.path}`}`;
     }
   });
+}
+
+/** Angular ships code migrations with `ng update`, and it only moves one major at a time. */
+export function angularSteps(manager, items) {
+  const core = items.find((i) => i.name === '@angular/core');
+  if (!core) return [];
+  const major = (v) => Number(v.split('.')[0]);
+  const run = { pnpm: 'pnpm ng', yarn: 'yarn ng', 'yarn-berry': 'yarn ng', bun: 'bunx ng' }[manager] || 'npx ng';
+  const with_ = ['@angular/core', '@angular/cli', '@angular/material'].filter((n) => items.some((i) => i.name === n));
+  const out = [];
+  for (let m = major(core.from) + 1; m <= major(core.to); m++) out.push(`${run} update ${with_.map((n) => `${n}@${m}`).join(' ')}`);
+  return out;
 }
 
 /** Take a direct dependency out of every workspace that lists it. */

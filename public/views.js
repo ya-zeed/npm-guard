@@ -1,6 +1,6 @@
 /** The list-style screens: plan, vulnerabilities, packages and warnings. */
 import { L, command, count, date, h, icon } from './ui.js';
-import { SEV, also, diffTag, howToFix, move, moveRow, pkgHref, sev, sevName, trial, vulnCard, vulnsOf, worst } from './parts.js';
+import { SEV, also, diffTag, groupNotes, groupTitle, howToFix, move, moveRow, pkgHref, sev, sevName, trial, vulnCard, vulnsOf, worst } from './parts.js';
 
 export function planTab(r, id) {
   const { plan } = r;
@@ -16,8 +16,17 @@ export function planTab(r, id) {
     plan.refresh.commands.map(command), trial(id, { refresh: plan.refresh.names }));
   if (plan.minor.items.length) step(L('حدّث المكتبات المتوافقة', 'Apply compatible updates'), L('نفس الإصدار الرئيسي، فالمفروض كودك يشتغل بدون تعديل. شغّل اختباراتك بعدها.', 'Same major version, so your code should keep working. Run your tests afterwards.'), plan.minor.resolves.length,
     h('div.moves', {}, plan.minor.items.map((i) => moveRow(i, id))), plan.minor.commands.map(command), trial(id, { updates: upd(plan.minor.items), refresh: also(plan.minor.items) }));
-  if (plan.major.items.length) step(L('التحديثات الكبيرة، وحدة وحدة', 'Major updates, one at a time'), L('فيها تغييرات ممكن تكسر كودك. افتح كل مكتبة وشوف وش تغيّر ووش بيتأثر قبل ما تحدّثها.', 'These can break your code. Open each one to see what changed and what it touches before you update.'), plan.major.resolves.length,
-    plan.major.items.map((i) => h('div.stack.tight', {}, moveRow(i, id), i.commands.map(command))), trial(id, { updates: upd(plan.major.items), refresh: also(plan.major.items) }, L('جرّبها كلها مع بعض', 'Try them all together')));
+  const npm = r.project.manager === 'npm';
+  const group = (g) => {
+    if (g.items.length === 1) return h('div.stack.tight', {}, moveRow(g.items[0], id), g.commands.map(command), trial(id, { updates: upd(g.items), refresh: also(g.items) }));
+    const t = groupTitle(g);
+    return h('div.sub.group.stack', {}, h('div.row.between', {}, h('h3.row', {}, h('span', {}, t.name), move(t.from, t.to), h('span.chip', {}, L(`${count(g.items.length, 'pkg')} مع بعض`, `${count(g.items.length, 'pkg')} together`))), g.resolves.length > 0 && fixes(g.resolves.length)),
+      h('div.moves', {}, g.items.map((i) => moveRow(i, id, true))), g.commands.map(command), groupNotes(g, npm), trial(id, { updates: upd(g.items), refresh: also(g.items) }));
+  };
+  if (plan.major.groups.length) step(L('التحديثات الكبيرة، مجموعة مجموعة', 'Major updates, one group at a time'), L('فيها تغييرات ممكن تكسر كودك. المكتبات المربوطة ببعض تتحدث في أمر واحد، وإلا npm يرفضها. افتح المكتبة وشوف وش تغيّر قبل ما تحدّثها.', 'These can break your code. Linked packages move in one command, otherwise npm refuses them. Open a package to see what changed before you update.'), plan.major.resolves.length,
+    plan.major.groups.map(group));
+  if (plan.blocked.length) step(L('تحديثات فيه مكتبة توقفها', 'Updates another package holds back'), L('ما لقينا نسخة تتوافق مع الكل. لازم تستبدل المكتبة اللي توقفها أو تنتظر إصدار جديد منها.', 'No set of versions fits everything. Replace the package in the way, or wait for a new release of it.'), 0,
+    h('div.moves', {}, plan.blocked.map((b) => h('div.move', {}, h('span.grow.row', {}, h('a.pkg', { href: pkgHref(id, b.key) }, b.name), move(b.from, b.to)), b.by && h('span.small', {}, h('a.pkg', { href: pkgHref(id, b.by.key) }, `${b.by.name}@${b.by.version}`), L(' تتطلب ', ' requires '), h('span.ver', {}, `${b.by.needs} ${b.by.range}`))))));
   if (plan.unfixable.items.length) {
     const groups = Map.groupBy(plan.unfixable.items, (i) => i.name);
     step(L('ثغرات ما لها تحديث مباشر', 'Problems with no direct update'), L('ما فيه إصدار من مكتبتك يحلها. إما تستبدل المكتبة، أو تجبر النسخة الآمنة وتختبر زين.', 'No release of your direct package fixes these. Replace the package, or force the safe version and test well.'), 0,
@@ -27,7 +36,7 @@ export function planTab(r, id) {
   const security = steps.length;
   const routine = [];
   if (plan.routineMinor.items.length) routine.push(h('details.fold', {}, h('summary', {}, h('strong', {}, L('تحديثات متوافقة', 'Compatible updates')), h('span.soft', {}, count(plan.routineMinor.items.length, 'pkg'))), h('div.in.stack', {}, h('div.moves', {}, plan.routineMinor.items.map((i) => moveRow(i, id))), plan.routineMinor.commands.map(command), trial(id, { updates: upd(plan.routineMinor.items) }))));
-  if (plan.routineMajor.items.length) routine.push(h('details.fold', {}, h('summary', {}, h('strong', {}, L('تحديثات كبيرة', 'Major updates')), h('span.soft', {}, count(plan.routineMajor.items.length, 'pkg'))), h('div.in.stack', {}, h('p.small.soft', {}, L('مو مستعجلة. افتح المكتبة وشوف التغييرات قبل ما تحدّثها.', 'No rush. Open a package to see the changes before updating.')), h('div.moves', {}, plan.routineMajor.items.map((i) => moveRow(i, id))))));
+  if (plan.routineMajor.items.length) routine.push(h('details.fold', {}, h('summary', {}, h('strong', {}, L('تحديثات كبيرة', 'Major updates')), h('span.soft', {}, count(plan.routineMajor.items.length, 'pkg'))), h('div.in.stack', {}, h('p.small.soft', {}, L('مو مستعجلة. افتح المكتبة وشوف التغييرات قبل ما تحدّثها.', 'No rush. Open a package to see the changes before updating.')), plan.routineMajor.groups.map((g) => (g.items.length > 1 ? group(g) : moveRow(g.items[0], id))))));
 
   const everything = [...plan.minor.items.filter((i) => !plan.major.items.some((m) => m.key === i.key)), ...plan.major.items];
   return h('div.stack', {},

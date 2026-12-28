@@ -6,13 +6,14 @@ import { parseLockfile } from './lockfiles/index.js';
 import { getPackuments, versionsOf } from './registry.js';
 import { AdvisoryDb } from './advisories.js';
 import { FixFinder, ageDays, impactOf, weight } from './fixes.js';
-import { overrideSnippet, refreshCommands, removeCommands, updateCommands } from './commands.js';
+import { Aligner } from './align.js';
+import { angularSteps, overrideSnippet, refreshCommands, removeCommands, updateCommands } from './commands.js';
 import { npm, withTemp, writeManifests } from './npm-runner.js';
 import { scanUsage } from './usage.js';
-import { SEVERITIES, WEIGHT, diffType, writeJson } from './util.js';
+import { SEVERITIES, WEIGHT, compatible, diffType, writeJson } from './util.js';
 
 /** Raise this when the report's shape changes: older saved reports are then scanned again instead of shown. */
-export const SCHEMA = 2;
+export const SCHEMA = 3;
 
 export async function loadGraph(project) {
   const read = (f) => fs.readFile(path.join(project.dir, f), 'utf8');
@@ -108,9 +109,10 @@ export async function analyze(project, progress = () => {}) {
   }));
   vulnRows.sort((a, b) => WEIGHT[b.severity] - WEIGHT[a.severity] || Number(b.prod) - Number(a.prod) || a.name.localeCompare(b.name));
 
-  const packages = rows.map((row) => describeDirect({ row, graph, packs, db, finder, reach, usage, project }));
+  const targetOf = new Map(); // package key -> (version) => what moving there means
+  const packages = rows.map((row) => describeDirect({ row, graph, packs, db, finder, reach, usage, project, targetOf }));
   packages.sort((a, b) => b.risk - a.risk || a.name.localeCompare(b.name));
-  const plan = buildPlan({ graph, packages, vulns: vulnRows, packs, db, finder, reach, installed: wanted });
+  const plan = buildPlan({ graph, targetOf, packages, vulns: vulnRows, packs, db, finder, reach, installed: wanted });
 
   const alerts = findAlerts({ graph, packs, failed, packages, unresolved, project, estimated, reach });
   const unchecked = nodes.filter((n) => n.source !== 'registry' || !semver.valid(n.version) || failed.some((f) => f.name === n.name && f.status === 404)).length;
@@ -206,7 +208,7 @@ function patchedVersions(pack, db, adv, versions) {
   return [...new Set(out)];
 }
 
-function describeDirect({ row, graph, packs, db, finder, reach, usage, project }) {
+function describeDirect({ row, graph, packs, db, finder, reach, usage, project, targetOf }) {
   const pack = row.node.source === 'registry' ? packs.get(row.pkg) : null;
   const installed = new Map();
   for (const id of reach.subtree.get(row.key).keys()) {
@@ -231,8 +233,10 @@ function describeDirect({ row, graph, packs, db, finder, reach, usage, project }
   const majorUpdate = cleanest(options.filter((v) => diffType(row.version, v) === 'major'));
   const target = fix.steps.findLast((s) => s.target)?.target || safeUpdate || majorUpdate;
   const item = (to) => updateCommands(graph.manager, [{ name: row.name, pkg: row.pkg, target: to, workspaces: row.workspaces }]);
+  const describe = (v) => ({ version: v, diff: diffType(row.version, v), date: pack.time?.[v]?.slice(0, 10) || null, ageDays: Math.floor(ageDays(pack, v)), commands: item(v), impact: impactOf(graph, packs, row.pkg, row.version, v, project.node), remains: [...finder.residual(row.pkg, v).keys()].filter((k) => installed.has(k)), introduces: introducedBy(finder.residual(row.pkg, v).keys()) });
+  if (pack) targetOf.set(row.key, describe);
   const targets = [...new Set([...fix.steps.map((s) => s.target), safeUpdate, majorUpdate].filter(Boolean))]
-    .map((v) => ({ version: v, diff: diffType(row.version, v), date: pack.time?.[v]?.slice(0, 10) || null, ageDays: Math.floor(ageDays(pack, v)), commands: item(v), impact: impactOf(graph, packs, row.pkg, row.version, v, project.node), remains: [...finder.residual(row.pkg, v).keys()].filter((k) => installed.has(k)), introduces: introducedBy(finder.residual(row.pkg, v).keys()) }))
+    .map(describe)
     .sort((a, b) => semver.compare(a.version, b.version));
 
   return {
@@ -251,46 +255,91 @@ function describeDirect({ row, graph, packs, db, finder, reach, usage, project }
   };
 }
 
-function buildPlan({ graph, packages, vulns, packs, db, finder, reach, installed }) {
+/** Other majors that would also help, best first: the way out when the best one does not fit the rest. */
+function otherMajors(finder, p, from, best) {
+  const now = weight(finder.residual(p.pkg, from));
+  const newest = new Map();
+  for (const v of finder.candidates(p.pkg, p.installed, config.minReleaseAgeDays)) {
+    if (compatible(from, v) || compatible(best, v) || compatible(v, best)) continue;
+    const line = semver.major(v) || `0.${semver.minor(v)}`;
+    if (!newest.has(line)) newest.set(line, { v, w: weight(finder.residual(p.pkg, v)) });
+  }
+  return [...newest.values()].filter((x) => x.w < now).sort((x, y) => x.w - y.w || semver.compare(x.v, y.v)).slice(0, 6).map((x) => x.v);
+}
+
+function buildPlan({ graph, targetOf, packages, vulns, packs, db, finder, reach, installed }) {
   const manager = graph.manager;
   const byKey = new Map(vulns.map((v) => [v.key, v]));
+  const pkgOf = new Map(packages.map((p) => [p.key, p]));
   const refresh = { names: new Set(), directs: new Set() };
-  const minor = [], major = [];
   for (const p of packages) {
-    for (const s of p.fix.steps) {
-      if (s.kind === 'refresh') {
-        refresh.directs.add(p.name);
-        const fixed = new Set(s.resolves);
-        for (const id of reach.subtree.get(p.key).keys()) {
-          const n = graph.nodes.get(id);
-          if (n.name === p.pkg || n.source !== 'registry') continue;
-          if ([...finder.residual(n.name, n.version).keys()].some((k) => fixed.has(k))) refresh.names.add(n.name);
-        }
-      } else (s.kind === 'major' ? major : minor).push({ key: p.key, name: p.name, from: p.installed, to: s.target, kind: s.kind, resolves: s.resolves, introduces: s.introduces, conflicts: [...new Set(p.targets.find((t) => t.version === s.target)?.impact.blockedBy.map((b) => b.name))], prod: p.prod, also: finder.leftovers(p.pkg, s.target, installed) });
+    const s = p.fix.steps.find((x) => x.kind === 'refresh');
+    if (!s) continue;
+    refresh.directs.add(p.name);
+    const fixed = new Set(s.resolves);
+    for (const id of reach.subtree.get(p.key).keys()) {
+      const n = graph.nodes.get(id);
+      if (n.name === p.pkg || n.source !== 'registry') continue;
+      if ([...finder.residual(n.name, n.version).keys()].some((k) => fixed.has(k))) refresh.names.add(n.name);
     }
   }
-  const commandsFor = (list) => {
-    const updates = updateCommands(manager, list.map((x) => { const p = packages.find((q) => q.key === x.key); return { name: p.name, pkg: p.pkg, target: x.to, workspaces: p.workspaces }; }));
+
+  // Each package was judged on its own so far. Now make the versions agree with each other: first inside
+  // the current majors, then with majors, dragging along whatever has to move at the same time.
+  const hostile = new Set(vulns.filter((v) => v.malware).map((v) => v.name));
+  const aligner = new Aligner({ packages: packages.filter((p) => !hostile.has(p.pkg)), packs, finder, minAgeDays: config.minReleaseAgeDays });
+  const goalsOf = (f) => packages.map((p) => ({ key: p.key, options: f(p) })).filter((g) => g.options.length);
+  const isMinor = (s) => s.kind === 'patch' || s.kind === 'minor';
+  const small = aligner.reach(aligner.start, goalsOf((p) => p.fix.steps.filter(isMinor).map((s) => s.target)), { minorOnly: true });
+  const big = aligner.reach(small.state, goalsOf((p) => {
+    const step = p.fix.steps.find((s) => s.kind === 'major');
+    const missed = small.blocked.find((b) => b.key === p.key);
+    return [...(step ? [step.target, ...otherMajors(finder, p, small.state.get(p.key), step.target)] : []), ...(missed ? [missed.to] : [])];
+  }));
+  const states = { refresh: aligner.start, minor: small.state, major: big.state };
+
+  /** What is still wrong below a package at a given version, once nested packages are refreshed. */
+  const leftAt = (p, version) => (version && version !== p.installed ? [...finder.residual(p.pkg, version).keys()] : p.fix.steps.find((s) => s.kind === 'refresh')?.remains || [...p.ownVulns, ...p.nestedVulns]);
+  const moveItem = (key, to, before) => {
+    const p = pkgOf.get(key);
+    if (!p.targets.some((t) => t.version === to)) p.targets = [...p.targets, targetOf.get(key)(to)].sort((x, y) => semver.compare(x.version, y.version));
+    const left = new Set(leftAt(p, to));
+    return { key, name: p.name, from: p.installed, to, kind: diffType(p.installed, to), prod: p.prod, resolves: leftAt(p, before?.get(key)).filter((k) => !left.has(k)), introduces: p.targets.find((t) => t.version === to).introduces, also: finder.leftovers(p.pkg, to, installed) };
+  };
+  const byBenefit = (x, y) => y.resolves.length - x.resolves.length || x.name.localeCompare(y.name);
+  const commandsFor = (list, options) => {
+    const updates = updateCommands(manager, list.map((x) => { const p = pkgOf.get(x.key); return { name: p.name, pkg: p.pkg, target: x.to, workspaces: p.workspaces }; }), options);
     // yarn 1 re-resolves everything below an upgraded package on its own.
     const also = manager === 'yarn' ? [] : [...new Set(list.flatMap((x) => x.also || []))].sort();
     return [...updates, ...refreshCommands(manager, also, [])];
   };
+  /** One stage of the plan: every group in it can be applied without the others. */
+  const stage = (from, to) => aligner.groups(from, to).map((keys) => {
+    const items = aligner.complete(keys, to).map((k) => moveItem(k, to.get(k), from)).sort(byBenefit);
+    return { items, resolves: [...new Set(items.flatMap((i) => i.resolves))], commands: commandsFor(items, { linked: items.length > 1 }), guide: angularSteps(manager, items) };
+  }).sort((x, y) => y.resolves.length - x.resolves.length || x.items[0].name.localeCompare(y.items[0].name));
+  const flat = (groups) => [...new Map(groups.flatMap((g) => g.items).map((i) => [i.key, i])).values()];
+  /** Safe updates go into as few commands as possible; only linked packages with mixed pinning need their own. */
+  const batch = (groups) => {
+    const styles = (g) => new Set(g.items.flatMap((i) => pkgOf.get(i.key).workspaces.map((w) => w.exact))).size;
+    const own = groups.filter((g) => g.items.length > 1 && styles(g) > 1);
+    const rest = groups.filter((g) => !own.includes(g));
+    return [...own.flatMap((g) => g.commands), ...(rest.length ? commandsFor(flat(rest), { force: rest.some((g) => g.items.length > 1) }) : [])];
+  };
+  const minorGroups = stage(states.refresh, states.minor), majorGroups = stage(states.minor, states.major);
+  const minor = flat(minorGroups), major = flat(majorGroups);
+  const blocked = big.blocked.map((b) => ({ ...b, name: pkgOf.get(b.key).name, from: pkgOf.get(b.key).installed }));
 
   // What each stage really clears: a vulnerability is gone only once no direct dependency brings it in any more.
-  const stages = ['refresh', 'minor', 'major'];
-  const stageOf = (s) => (s.kind === 'patch' ? 'minor' : s.kind);
-  const leftAfter = (stage) => new Set(packages.flatMap((p) => {
-    const step = p.fix.steps.findLast((s) => stages.indexOf(stageOf(s)) <= stages.indexOf(stage));
-    return step ? step.remains : [...p.ownVulns, ...p.nestedVulns];
-  }));
   const known = vulns.filter((v) => v.directs.length).map((v) => v.key);
   const cleared = {};
   let open = new Set(known);
-  for (const stage of stages) {
-    const left = leftAfter(stage);
-    cleared[stage] = [...open].filter((k) => !left.has(k));
+  for (const [name, state] of Object.entries(states)) {
+    const left = new Set(packages.flatMap((p) => leftAt(p, state.get(p.key))));
+    cleared[name] = [...open].filter((k) => !left.has(k));
     open = new Set([...open].filter((k) => left.has(k)));
   }
+  for (const p of packages) p.fix.remains = leftAt(p, states.major.get(p.key));
 
   // A problem is solved only when every direct dependency that brings it in has an answer.
   const stuck = new Set(packages.flatMap((p) => p.fix.remains));
@@ -318,7 +367,6 @@ function buildPlan({ graph, packages, vulns, packs, db, finder, reach, installed
   });
 
   // Malware is never updated in place: the package goes, whatever newer releases exist.
-  const hostile = new Set(vulns.filter((v) => v.malware).map((v) => v.name));
   const remove = [...hostile].map((name) => {
     const own = packages.filter((p) => p.pkg === name);
     return {
@@ -327,20 +375,29 @@ function buildPlan({ graph, packages, vulns, packs, db, finder, reach, installed
     };
   });
 
-  const fixing = new Set([...minor, ...major].map((x) => x.key));
-  const routine = (kind) => packages.filter((p) => !fixing.has(p.key)).map((p) => {
-    const t = p.targets.filter((x) => (kind === 'major') === (x.diff === 'major')).at(-1);
-    return t && { key: p.key, name: p.name, from: p.installed, to: t.version, kind: t.diff, resolves: [], prod: p.prod };
-  }).filter(Boolean);
-  const routineMinor = routine('minor'), routineMajor = routine('major');
+  // Everything else may follow the latest releases, as long as it still fits what the plan above installs.
+  const moved = new Set([...minor, ...major].map((x) => x.key));
+  const newest = (kind) => goalsOf((p) => (moved.has(p.key) ? [] : p.targets.filter((t) => (kind === 'major') === (t.diff === 'major')).map((t) => t.version).reverse().slice(0, 1)));
+  const easy = aligner.reach(states.major, newest('minor'), { minorOnly: true, fixed: moved });
+  const hard = aligner.reach(states.major, newest('major'), { fixed: moved });
+  const routineMinor = stage(states.major, easy.state), routineMajor = stage(states.major, hard.state);
+
+  // The version to show as "recommended" is the one the plan ends up with, not what suits the package alone.
+  for (const p of packages) {
+    if (!aligner.byKey.has(p.key)) continue;
+    const at = [states.major, easy.state, hard.state].map((s) => s.get(p.key)).find((v) => v !== p.installed) || null;
+    p.recommended = at;
+    if (at && !p.targets.some((t) => t.version === at)) p.targets = [...p.targets, targetOf.get(p.key)(at)].sort((x, y) => semver.compare(x.version, y.version));
+  }
   return {
     remove,
     refresh: { names: [...refresh.names].sort(), resolves: cleared.refresh, commands: refreshCommands(manager, [...refresh.names].sort(), refresh.directs) },
-    minor: { items: minor, resolves: cleared.minor, commands: commandsFor(minor) },
-    major: { items: major.map((m) => ({ ...m, commands: commandsFor([m]) })), resolves: cleared.major },
+    minor: { items: minor, groups: minorGroups, resolves: cleared.minor, commands: batch(minorGroups) },
+    major: { items: major, groups: majorGroups, resolves: cleared.major },
+    blocked,
     unfixable: { items: unfixable.filter((i) => !remove.some((x) => x.name === i.name && !x.via.length)), override: pinList.length ? overrideSnippet(manager, pinList) : null },
-    routineMinor: { items: routineMinor, commands: commandsFor(routineMinor) },
-    routineMajor: { items: routineMajor.map((m) => ({ ...m, commands: commandsFor([m]) })) },
+    routineMinor: { items: flat(routineMinor), groups: routineMinor, commands: batch(routineMinor) },
+    routineMajor: { items: flat(routineMajor), groups: routineMajor },
   };
 }
 
