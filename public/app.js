@@ -1,9 +1,10 @@
-import { L, api, applyLang, command, count, date, errorText, h, icon, lang, setLang } from './ui.js';
+import { L, api, applyLang, count, date, errorText, h, icon, lang, setLang } from './ui.js';
 import { SEV, nav, sev, viewHref } from './parts.js';
 import { ALERTS, alertsTab, packagesTab, planTab, vulnsTab } from './views.js';
 import { card, mapView } from './canvas.js';
 import { inspect } from './inspector.js';
 import { toMarkdown } from './report.js';
+import { openAdd } from './add.js';
 
 const top = document.getElementById('top'), work = document.getElementById('work'), status = document.getElementById('status');
 const VIEWS = { map: () => [L('الخريطة', 'Map'), 'map'], plan: () => [L('خطة التحديث', 'Update plan'), 'list'], vulns: () => [L('الثغرات', 'Vulnerabilities'), 'shield'], packages: () => [L('المكتبات', 'Packages'), 'table'], alerts: () => [L('تنبيهات', 'Warnings'), 'bell'] };
@@ -29,7 +30,8 @@ function drawTop() {
     h('button.btn.quiet', { type: 'button', lang: lang === 'ar' ? 'en' : 'ar', onclick: () => { setLang(lang === 'ar' ? 'en' : 'ar'); shown = null; route(); } }, icon('globe'), lang === 'ar' ? 'English' : 'العربية'),
     r && h('button.btn', { type: 'button', onclick: () => download(r) }, icon('download'), L('حمّل التقرير', 'Download report')),
     p && !p.error && h('button.btn.main', { type: 'button', onclick: () => startScan(nav.id) }, icon('refresh'), r ? L('أعد الفحص', 'Scan again') : L('افحص', 'Scan')),
-    !nav.id && projects.length > 1 && h('button.btn.main', { type: 'button', onclick: scanAll }, icon('refresh'), L('افحص الكل', 'Scan all')),
+    !nav.id && projects.length > 1 && h('button.btn', { type: 'button', onclick: scanAll }, icon('refresh'), L('افحص الكل', 'Scan all')),
+    !nav.id && projects.length > 0 && h('button.btn.main', { type: 'button', onclick: addProject }, icon('plus'), L('أضف مشروع', 'Add a project')),
   ].filter(Boolean));
 }
 function brandMark() {
@@ -39,17 +41,17 @@ function brandMark() {
 }
 const toneFor = (p) => (p.error ? 'bad' : p.scanning ? 'wait' : !p.last ? 'off' : { danger: 'bad', warn: 'wait', ok: 'ok', incomplete: 'wait' }[p.last.verdict]);
 const total = (l) => SEV.reduce((s, k) => s + l.severity[k], 0);
-const stateText = (p) => (p.error ? L('ملف package.json فيه خطأ', 'package.json is broken') : p.scanning ? L('جاري الفحص', 'Scanning') : !p.last ? L('ما انفحص', 'Not scanned') : p.last.verdict === 'incomplete' ? L('فحص ناقص', 'Incomplete') : total(p.last) ? count(total(p.last), 'vuln') : L('سليم', 'Clean'));
+const stateText = (p) => (p.error === 'project-missing' ? L('المجلد مو موجود', 'Folder is gone') : p.error ? L('ملف package.json فيه خطأ', 'package.json is broken') : p.scanning ? L('جاري الفحص', 'Scanning') : !p.last ? L('ما انفحص', 'Not scanned') : p.last.verdict === 'incomplete' ? L('فحص ناقص', 'Incomplete') : total(p.last) ? count(total(p.last), 'vuln') : L('سليم', 'Clean'));
 
 function switcher(p) {
-  const menu = h('div.menu', { hidden: true }, projects.filter((x) => !x.error).map((x) => h(`a.tone-${toneFor(x)}`, { href: `#/p/${x.id}`, 'aria-current': x.id === p.id ? 'true' : null }, h('i.lamp'), h('span.pkg', {}, x.name), h('span.small.soft', {}, stateText(x)), h('small.mono', {}, x.path))));
+  const menu = h('div.menu', { hidden: true }, projects.filter((x) => !x.error).map((x) => h(`a.tone-${toneFor(x)}`, { href: `#/p/${x.id}`, 'aria-current': x.id === p.id ? 'true' : null }, h('i.lamp'), h('span.pkg', {}, x.name), h('span.small.soft', {}, stateText(x)), h('small.mono', {}, x.path))), h('button.btn.quiet', { type: 'button', onclick: () => { closeMenu(); addProject(); } }, icon('plus'), L('أضف مشروع', 'Add a project')));
   const btn = h('button.btn.quiet.switch', { type: 'button', 'aria-expanded': 'false', title: L('بدّل المشروع', 'Switch project'), onclick: () => { menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', String(!menu.hidden)); } }, h('bdi', {}, p.name), icon('chevrons'));
   return h('div.menu-wrap', {}, btn, menu);
 }
 const closeMenu = () => { const m = top.querySelector('.menu:not([hidden])'); if (m) { m.hidden = true; top.querySelector('.switch').setAttribute('aria-expanded', 'false'); return true; } return false; };
 document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('.menu-wrap')) closeMenu(); });
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || closeMenu()) return;
+  if (e.key !== 'Escape' || document.querySelector('dialog') || closeMenu()) return;
   if (work.contains(inspector)) location.hash = viewHref(nav.view);
 });
 
@@ -80,19 +82,33 @@ async function home(mine) {
   drawTop();
   drawStatus();
   if (!projects.length) {
-    center(h('h2', {}, L('ما لقينا مشاريع', 'No projects found')),
-      h('p.soft', {}, L('ما فيه ملف package.json داخل المجلد المربوط. عدّل PROJECTS_DIR في ملف .env وحط مسار مجلد مشاريعك، ثم شغّل الأمر:', 'There is no package.json in the mounted folder. Set PROJECTS_DIR in .env to the folder that holds your projects, then run:')),
-      command('docker compose up -d'));
+    center(h('h2', {}, L('أضف أول مشروع', 'Add your first project')),
+      h('p.soft', {}, L('اختر مجلد المشروع من جهازك، ونفحصه لك على طول. تقدر تضيف أكثر من مشروع.', 'Pick a project folder on your computer and it is scanned right away. You can add as many as you like.')),
+      h('div', {}, h('button.btn.main', { type: 'button', onclick: addProject }, icon('plus'), L('أضف مشروع', 'Add a project'))));
     return;
   }
   const yard = h('div.yard', {}, projects.map((p) => {
     const l = p.last;
     const c = card({ href: p.error ? null : `#/p/${p.id}`, name: p.name, sub: h('span.mono', {}, p.path), tone: toneFor(p), label: stateText(p), ico: icon('container'), cls: p.scanning ? '.is-busy' : '',
       body: [l && total(l) > 0 ? h('span.row', {}, SEV.filter((s) => l.severity[s]).map((s) => sev(s, l.severity[s]))) : h('span.small.soft', {}, p.lockfile || L('بدون ملف قفل', 'no lockfile')), l?.changed ? h('span.chip.warn', {}, L('تغيّر بعد الفحص', 'Changed since scan')) : l && h('span.small.soft', {}, date(l.scannedAt))] });
-    return c;
+    return h('div.slot', {}, c, h('button.drop', { type: 'button', 'aria-label': L(`شيل ${p.name} من القائمة`, `Take ${p.name} off the list`), title: L('شيله من القائمة (ملفاته ما تنحذف)', 'Take off the list (its files stay)'), onclick: () => dropProject(p.id) }, icon('x')));
   }));
   stage(h('div.page', {}, h('div.in.stack', {}, yard)));
   if (projects.some((p) => p.scanning)) setTimeout(() => { if (mine === token) home(mine).catch(() => {}); }, 1500);
+}
+/** New projects are scanned right away. One new project opens its report; several stay on the list. */
+function addProject() {
+  openAdd(async (ids) => {
+    if (!ids.length) return;
+    for (const id of ids) await api(`/projects/${id}/scan`, {}).catch(() => {});
+    projects = (await api('/projects')).projects;
+    const next = ids.length === 1 ? `#/p/${ids[0]}` : '#/';
+    if (location.hash === next || (next === '#/' && !location.hash)) route(); else location.hash = next;
+  });
+}
+async function dropProject(id) {
+  await api(`/projects/${id}/remove`, {}).catch(() => {});
+  route();
 }
 async function scanAll() {
   for (const p of projects.filter((x) => !x.error)) await api(`/projects/${p.id}/scan`, {}).catch(() => {});

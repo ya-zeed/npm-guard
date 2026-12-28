@@ -212,6 +212,36 @@ tbody tr:hover { background: rgba(255, 255, 255, .025); }
 .md :not(pre) > code { background: var(--water-deep); border-radius: 4px; padding: 0 .3em; }
 .bar { height: 5px; border-radius: 3px; background: var(--water-deep); overflow: hidden; }
 .bar i { display: block; height: 100%; width: 0; background: var(--crane); transition: width .3s; }
+.slot { position: relative; display: grid; }
+.drop { position: absolute; top: -9px; inset-inline-end: -9px; display: grid; place-items: center; width: 24px; height: 24px; padding: 0; border: 1px solid var(--rail); border-radius: 50%; background: var(--water-deep); color: var(--ink-3); }
+.drop .ico { width: 13px; height: 13px; }
+.drop:hover { color: var(--bad); border-color: var(--bad); }
+.menu > .btn { width: 100%; justify-content: flex-start; margin-top: 4px; }
+
+/* ---- add a project ---- */
+.add { width: min(40rem, calc(100vw - 24px)); height: min(38rem, calc(100dvh - 24px)); padding: 0; border: 1px solid var(--rail); border-radius: 10px; background: var(--hull); color: var(--ink); box-shadow: var(--shadow); }
+.add[open] { display: flex; flex-direction: column; gap: 12px; }
+.add::backdrop { background: rgba(8, 14, 25, .7); }
+.add > :not(.inspector-head) { margin-inline: 16px; }
+.add .plain { direction: inherit; }
+.paste { flex-wrap: nowrap; }
+.paste .input { flex: 1; }
+[dir=rtl] .paste .input:placeholder-shown { text-align: right; direction: rtl; font-family: var(--font-ui); }
+.crumbs { flex-wrap: nowrap; }
+.crumbs .at { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: 13px; }
+[dir=rtl] .crumbs .at { text-align: right; }
+.folders { flex: 1; min-height: 6rem; overflow: auto; border: 1px solid var(--rail-soft); border-radius: 8px; background: var(--water); }
+.folders li { display: flex; align-items: center; gap: 10px; min-height: 42px; padding-inline-end: 8px; }
+.folders li + li { border-top: 1px solid var(--rail-soft); }
+.folders .open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; align-self: stretch; padding: 0 12px; border: 0; background: none; text-align: start; }
+.folders .open span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folders .open .ico { color: var(--ink-3); }
+.folders li:has(.btn, .sev) .open .ico { color: var(--crane); }
+.folders .open:hover { background: var(--hull-up); }
+.folders .open:focus-visible { outline-offset: -2px; }
+.folders .btn { min-height: 28px; }
+.folders .empty { padding: 12px; }
+.foot { padding-bottom: 14px; }
 .center { flex: 1; display: grid; place-content: center; grid-template-columns: min(30rem, calc(100% - 32px)); padding: 24px 0; overflow: auto; }
 
 @media (max-width: 1500px) { .pill .long { display: none; } }

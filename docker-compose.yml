@@ -9,10 +9,14 @@ services:
       # Reachable from this computer only, not from the network.
       - "127.0.0.1:${PORT:-7070}:7070"
     volumes:
-      # Your projects, read-only: the container cannot change them.
-      - "${PROJECTS_DIR:-..}:/projects:ro"
+      # The folder you pick projects from: your home folder unless PROJECTS_DIR says otherwise.
+      # Read-only, so the container cannot change anything in it.
+      - "${PROJECTS_DIR:-${HOME:-${USERPROFILE:-..}}}:/projects:ro"
       - npm-guard-data:/data
     environment:
+      # Lets the page show and accept paths as they are on your computer.
+      PROJECTS_HOST: "${PROJECTS_DIR:-${HOME:-${USERPROFILE:-}}}"
+      HOST_HOME: "${HOME:-${USERPROFILE:-}}"
       GITHUB_TOKEN: "${GITHUB_TOKEN:-}"
       MIN_RELEASE_AGE_DAYS: "${MIN_RELEASE_AGE_DAYS:-3}"
       SCAN_DEPTH: "${SCAN_DEPTH:-5}"

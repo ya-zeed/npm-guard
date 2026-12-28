@@ -8,10 +8,15 @@ export const SKIP_DIRS = new Set(['node_modules', 'bower_components', 'dist', 'b
 
 export const readJson = async (file) => JSON.parse((await fs.readFile(file, 'utf8')).replace(/^\uFEFF/, ''));
 
-/** Find every package.json that is a project of its own (workspace members belong to their root). */
-export async function findProjects(root = config.projectsDir) {
+const MAX_DIRS = 20_000;
+
+/** Find every package.json under a folder that is a project of its own (workspace members belong to their root). */
+export async function findProjects(start = config.projectsDir) {
+  const root = config.projectsDir;
   const found = [];
+  let seen = 0;
   const walk = async (dir, depth, workspaceDirs) => {
+    if (++seen > MAX_DIRS) throw Object.assign(new Error('too-many-folders'), { status: 400, code: 'too-many-folders' });
     let entries;
     try { entries = await fs.readdir(dir, { withFileTypes: true }); } catch { return; }
     const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
@@ -25,8 +30,17 @@ export async function findProjects(root = config.projectsDir) {
     await Promise.all(entries.filter((e) => e.isDirectory() && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.'))
       .map((e) => walk(path.join(dir, e.name), depth - 1, workspaceDirs)));
   };
-  await walk(root, config.maxDepth, new Set());
+  await walk(start, config.maxDepth, new Set());
   return found.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** One known project folder, even when it has been moved or deleted since. */
+export async function describeDir(dir) {
+  const root = config.projectsDir;
+  const names = await fs.readdir(dir).then((n) => new Set(n), () => new Set());
+  if (names.has('package.json')) return describe(root, dir, names);
+  const rel = path.relative(root, dir) || '.';
+  return { id: sha(rel).slice(0, 12), path: rel, dir, name: path.basename(dir), error: 'project-missing' };
 }
 
 async function describe(root, dir, names) {

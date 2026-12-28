@@ -8,6 +8,7 @@ import path from 'node:path';
 const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'npm-guard-test-'));
 process.env.PROJECTS_ROOT = path.join(tmp, 'projects');
 process.env.DATA_DIR = path.join(tmp, 'data');
+delete process.env.PROJECTS_HOST;
 const write = async (f, v) => { const p = path.join(tmp, 'projects', f); await fs.mkdir(path.dirname(p), { recursive: true }); await fs.writeFile(p, typeof v === 'string' ? v : JSON.stringify(v)); };
 await write('one/package.json', { name: 'one' });
 await write('one/node_modules/dep/package.json', { name: 'dep' });
@@ -31,7 +32,37 @@ const call = (p, { method = 'GET', headers = {}, body } = {}) => new Promise((re
   req.end(body);
 });
 
-test('finds projects, keeps workspaces with their root, skips node_modules and symlinks', async () => {
+const post = async (p, body) => { const r = await call(p, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, ...JSON.parse(r.body) }; };
+
+test('starts empty, and lists only what was added', async () => {
+  assert.deepEqual(JSON.parse((await call('/api/projects')).body).projects, []);
+  const one = await post('/api/projects', { path: path.join(tmp, 'projects', 'one') });
+  assert.deepEqual(one.projects.map((p) => p.path), ['one']);
+  assert.equal((await post('/api/projects', { path: '"one/package.json"' })).fresh, 0);
+  assert.equal((await post(`/api/projects/${one.projects[0].id}/remove`, {})).ok, true);
+  assert.deepEqual(JSON.parse((await call('/api/projects')).body).projects, []);
+  assert.ok(await fs.stat(path.join(tmp, 'projects', 'one', 'package.json')));
+});
+test('a workspace member stands for its root', async () => {
+  const r = await post('/api/projects', { path: 'mono/packages/web' });
+  assert.deepEqual(r.projects.map((p) => p.path), ['mono']);
+  await post(`/api/projects/${r.projects[0].id}/remove`, {});
+});
+test('the folder browser stays inside its folder and hides dot folders', async () => {
+  await fs.mkdir(path.join(tmp, 'projects', '.ssh'));
+  const top = JSON.parse((await call('/api/folders')).body);
+  assert.equal(top.parent, null);
+  assert.equal(top.full, path.join(tmp, 'projects'));
+  assert.deepEqual(top.folders.map((f) => [f.name, f.project]), [['broken', true], ['mono', true], ['one', true]]);
+  for (const p of ['..', '../..', '/etc', 'one/../..', 'link', path.join(tmp, 'projects-other')]) {
+    assert.equal((await call(`/api/folders?path=${encodeURIComponent(p)}`)).status, 400, p);
+    assert.equal((await post('/api/projects', { path: p })).status, 400, p);
+  }
+  assert.equal((await call('/api/folders?path=nope')).status, 404);
+  assert.equal((await post('/api/projects', { path: 'mono/packages/none' })).error, 'folder-not-found');
+});
+test('adding a folder finds projects, keeps workspaces with their root, skips node_modules and symlinks', async () => {
+  assert.equal((await post('/api/projects', { path: '.' })).fresh, 3);
   const { projects } = JSON.parse((await call('/api/projects')).body);
   assert.deepEqual(projects.map((p) => p.path), ['broken', 'mono', 'one']);
   assert.equal(projects[0].error, 'bad-package-json');

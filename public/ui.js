@@ -120,7 +120,13 @@ export async function api(path, body) {
 }
 export function errorText(e) {
   const known = {
-    'project-not-found': L('المشروع ما عاد موجود في المجلد.', 'This project is no longer in the folder.'),
+    'project-not-found': L('المشروع ما عاد في القائمة.', 'This project is no longer on the list.'),
+    'project-missing': L('مجلد المشروع انحذف أو انتقل لمكان ثاني.', 'The project folder was moved or deleted.'),
+    'no-projects-here': L('ما لقينا ملف package.json في هذا المجلد ولا اللي تحته.', 'There is no package.json in this folder or below it.'),
+    'folder-not-found': L('ما لقينا هذا المجلد. تأكد من المسار.', 'This folder was not found. Check the path.'),
+    'folder-no-access': L('ما عندنا صلاحية نقرأ هذا المجلد.', 'We are not allowed to read this folder.'),
+    'too-many-folders': L('المجلد كبير مرة. ادخل على مجلد أقرب لمشاريعك وأضفه.', 'This folder is too large. Open one closer to your projects and add that.'),
+    'outside-root': L('هذا المسار برا المجلد اللي تقدر الأداة تشوفه. لو مشاريعك في قرص ثاني، حط مساره في PROJECTS_DIR داخل ملف \u2066.env\u2069 وأعد التشغيل. المجلد الحالي:', 'This path is outside the folder this tool can see. If your projects are on another drive, set PROJECTS_DIR in .env and restart. Current folder:'),
     'bad-package-json': L('ملف package.json فيه خطأ وما انقرأ.', 'package.json could not be read.'),
     'project-changed': L('مشروعك تغيّر بعد آخر فحص. أعد الفحص أول.', 'The project changed since the last scan. Scan it again first.'),
     ENOTFOUND: L('ما فيه اتصال بالإنترنت.', 'No internet connection.'),

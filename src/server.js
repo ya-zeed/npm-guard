@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 import { config } from './config.js';
-import { findProjects } from './projects.js';
+import { addProjects, browse, hostPath, pickedProjects, removeProject } from './library.js';
 import { SCHEMA, analyze, loadGraph } from './analyze.js';
 import { simulate } from './simulate.js';
 import { impactOf } from './fixes.js';
@@ -26,7 +26,7 @@ const jobs = new Map(); // project id -> { state, progress, error }
 let projects = [];
 
 async function refreshProjects() {
-  projects = await findProjects();
+  projects = await pickedProjects();
   return projects;
 }
 async function projectById(id) {
@@ -39,9 +39,15 @@ async function projectById(id) {
 const reportFile = (id) => path.join(config.dataDir, 'reports', `${id}.json`);
 const readReport = (id) => fs.readFile(reportFile(id), 'utf8').then(JSON.parse).then((r) => (r.schema === SCHEMA ? r : null)).catch(() => null);
 
+// A few at a time: adding a folder can bring in dozens of projects at once.
+const MAX_SCANS = 3;
+let scanning = 0;
+const waiting = [];
+
 async function runScan(project) {
   const job = { state: 'running', progress: { step: 'tree' } };
   jobs.set(project.id, job);
+  if (scanning >= MAX_SCANS) await new Promise((go) => waiting.push(go)); else scanning++;
   try {
     const report = await analyze(project, (p) => { job.progress = p; });
     await writeJson(reportFile(project.id), report);
@@ -49,6 +55,10 @@ async function runScan(project) {
   } catch (e) {
     console.error(`scan failed: ${project.path}:`, e);
     Object.assign(job, { state: 'failed', error: { code: e.code || 'scan-failed', detail: e.message } });
+  } finally {
+    // Hand the slot straight to the next one in line.
+    const next = waiting.shift();
+    if (next) next(); else scanning--;
   }
 }
 
@@ -60,7 +70,7 @@ const routes = {
   'GET /api/projects': async () => {
     await refreshProjects();
     return {
-      root: config.projectsDir,
+      root: hostPath('.'),
       projects: await Promise.all(projects.map(async (p) => {
         const r = await readReport(p.id);
         const job = jobs.get(p.id);
@@ -72,6 +82,9 @@ const routes = {
       })),
     };
   },
+  'POST /api/projects': async (_p, _q, body) => addProjects(body.path),
+  'POST /api/projects/:id/remove': async ({ id }) => { await removeProject(id); return { ok: true }; },
+  'GET /api/folders': async (_p, query) => browse(query.get('path') || '.'),
   'POST /api/projects/:id/scan': async ({ id }) => {
     const project = await projectById(id);
     if (jobs.get(id)?.state !== 'running') runScan(project);
@@ -172,13 +185,15 @@ export const server = http.createServer(async (req, res) => {
     }
     throw new ApiError(404, 'not-found');
   } catch (e) {
-    if (!(e instanceof ApiError)) console.error(e);
-    json(e.status && e instanceof ApiError ? e.status : 500, { error: e.code || 'internal', detail: e.detail || (e instanceof ApiError ? null : e.message) });
+    // Expected failures carry a status; anything else is a bug.
+    const known = e.status && e.code;
+    if (!known) console.error(e);
+    json(known ? e.status : 500, { error: e.code || 'internal', detail: e.detail || (known ? null : e.message) });
   }
 });
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   server.requestTimeout = 0;
-  server.listen(config.port, config.host, () => console.log(`npm-guard is ready: http://localhost:${config.port}  (projects: ${config.projectsDir})`));
+  server.listen(config.port, config.host, () => console.log(`npm-guard is ready: http://localhost:${config.port}  (folder: ${hostPath('.')})`));
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0));
 }
