@@ -113,7 +113,7 @@ export function inline(text) {
 }
 
 export async function api(path, body) {
-  const res = await fetch(`/api${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const res = await fetch(`/api${path}`, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}).catch((e) => { throw Object.assign(e, { code: 'server-off' }); });
   const data = await res.json().catch(() => ({ error: 'internal' }));
   if (!res.ok) throw Object.assign(new Error(data.error), { code: data.error, detail: data.detail });
   return data;
@@ -136,6 +136,7 @@ export function errorText(e) {
     'use-the-commands': L('هذي الخطوة ما تتغير فيها ملفات نقدر نكتبها. شغّل الأمر المكتوب بنفسك.', 'This step changes no file we can write. Run the command shown yourself.'),
     'opencode-off': L('ما قدرنا نوصل لـ opencode. تأكد إن opencode serve شغال في الترمنال.', 'opencode could not be reached. Check that opencode serve is running in the terminal.'),
     'opencode-password': L('كلمة مرور opencode مو صحيحة.', 'The opencode password is not right.'),
+    'opencode-version': L('اللي رد على هذا المنفذ مو نسخة opencode نعرفها. حدّث opencode، أو تأكد من رقم المنفذ:', 'What answers on this port is not a version of opencode we know. Update opencode, or check the port number:'),
     'opencode-error': L('opencode رجّع خطأ:', 'opencode returned an error:'),
     'model-error': L('الموديل ما رد. تأكد من اشتراكه أو اختر موديل ثاني:', 'The model did not answer. Check your account with it, or choose another:'),
     'too-long': L('الموديل أخذ وقت طويل فوقفناه.', 'The model took too long and was stopped.'),
@@ -147,6 +148,6 @@ export function errorText(e) {
     'nothing-to-undo': L('ما فيه تحديث نرجّعه.', 'There is no update to undo.'),
     ENOTFOUND: L('ما فيه اتصال بالإنترنت.', 'No internet connection.'),
   };
-  const msg = known[e.code] || (e instanceof TypeError ? L('السيرفر المحلي ما يرد. تأكد إن الحاوية شغالة.', 'The local server is not responding. Check that the container is running.') : L('صار خطأ وما اكتملت العملية.', 'Something failed and the operation did not finish.'));
-  return h('div.note.tone-bad.stack.tight', { role: 'alert' }, h('p', {}, msg), e.detail && h('p.en.small.mono', {}, e.detail));
+  const msg = known[e.code] || (e.code === 'server-off' ? L('السيرفر المحلي ما يرد. تأكد إن الحاوية شغالة.', 'The local server is not responding. Check that the container is running.') : L('صار خطأ وما اكتملت العملية.', 'Something failed and the operation did not finish.'));
+  return h('div.note.tone-bad.stack.tight', { role: 'alert' }, h('p', {}, msg), (e.detail || (!known[e.code] && e.code !== 'server-off' && e.message)) && h('p.en.small.mono', {}, e.detail || e.message));
 }

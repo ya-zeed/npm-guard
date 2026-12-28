@@ -20,7 +20,7 @@ const guard = () => { if (live.stopping) throw Object.assign(new Error('stopped'
 addEventListener('beforeunload', (e) => { if (live.id) e.preventDefault(); });
 
 export function stop() { live.stopping = true; say(L('نوقف، ونرجّع الخطوة اللي ما كملت…', 'Stopping, and taking back the unfinished step…')); }
-export async function reply(ask, how) { await oc.answer(live.dir, ask.id, how).catch(() => {}); live.asks = live.asks.filter((a) => a.id !== ask.id); changed(); }
+export async function reply(ask, how) { await oc.answer(live.dir, ask, how).catch(() => {}); live.asks = live.asks.filter((a) => a.id !== ask.id); changed(); }
 
 /** One run per project, also across tabs. Returns false when another tab is at it. */
 export function repair(id, report, { fresh, model }) {
@@ -172,20 +172,20 @@ async function brief(r, stage, problem) {
   return `${await head()}\n\n${checksText()}${failing}\n\n${problem ? 'Fix the cause in the code, then run the failing command again to make sure.' : 'Then run the checks.'}\n\n${rules()}`;
 }
 
-const VERB = { edit: (t) => t('يعدّل', 'Editing'), write: (t) => t('يكتب', 'Writing'), patch: (t) => t('يعدّل', 'Editing'), apply_patch: (t) => t('يعدّل', 'Editing'), read: (t) => t('يقرأ', 'Reading'), bash: () => '$', grep: (t) => t('يبحث عن', 'Searching for'), glob: (t) => t('يبحث عن', 'Looking for'), webfetch: (t) => t('يفتح', 'Opening') };
+const VERB = { edit: (t) => t('يعدّل', 'Editing'), write: (t) => t('يكتب', 'Writing'), patch: (t) => t('يعدّل', 'Editing'), apply_patch: (t) => t('يعدّل', 'Editing'), read: (t) => t('يقرأ', 'Reading'), bash: () => '$', shell: () => '$', grep: (t) => t('يبحث عن', 'Searching for'), glob: (t) => t('يبحث عن', 'Looking for'), webfetch: (t) => t('يفتح', 'Opening') };
 function follow(parts, retry) {
   if (retry) say(L(`الموديل مشغول أو وصل الحد، ونحاول مرة ثانية: ${retry}`, `The model is busy or at its limit, trying again: ${retry}`));
   for (const p of parts) {
-    if (p.type !== 'tool' || p.state.status === 'pending' || !VERB[p.tool] || shown.has(p.id)) continue;
+    if (!VERB[p.tool] || shown.has(p.id)) continue;
     shown.add(p.id);
-    const i = p.state.input || {};
-    const what = i.filePath ? i.filePath.replace(/\\/g, '/').replace(`${live.dir}/`, '') : i.command || i.pattern || i.url || p.state.title || '';
+    const i = p.input, file = i.filePath || i.path;
+    const what = file ? file.replace(/\\/g, '/').replace(`${live.dir}/`, '') : i.command || i.pattern || i.url || p.title || '';
     event(`${VERB[p.tool](L)} ${String(what).split('\n')[0].slice(0, 160)}`);
   }
 }
 async function ask(stage, text) {
   guard();
-  stage.session ||= await oc.openSession(live.dir, `npm-guard: ${stage.kind} ${stage.title}`.trim());
+  stage.session ||= await oc.openSession(live.dir, `npm-guard: ${stage.kind} ${stage.title}`.trim(), live.run.model);
   await persist();
   say(L('opencode يشتغل على الكود…', 'opencode is working on the code…'));
   const out = await oc.work(live.dir, stage.session, text, { model: live.run.model, stopped, seen: follow, asked: (a) => { if (a.map((x) => x.id).join() !== live.asks.map((x) => x.id).join()) { live.asks = a; changed(); } } });

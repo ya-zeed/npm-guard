@@ -17,17 +17,18 @@ function connectCard(r, start) {
   const off = () => [
     h('h2', {}, L('اربط opencode', 'Connect opencode')),
     h('p', {}, L('افتح الترمنال على جهازك (برا Docker) وشغّل هذا، وخله مفتوح. الصفحة تتصل فيه لحالها.', 'Open a terminal on your computer (outside Docker), run this, and leave it open. This page connects by itself.')),
-    command('opencode serve'),
+    command(oc.startCommand()),
     h('p.row.soft.tone-wait.is-busy', { role: 'status' }, spin(), L('ننتظر opencode…', 'Waiting for opencode…')),
     h('details.small', {}, h('summary', {}, L('ما عندك opencode، أو ما اتصل؟', 'No opencode yet, or it does not connect?')), h('div.stack.tight', {},
-      h('p', {}, L('ثبّته، واربطه بالموديل اللي تبيه:', 'Install it, and sign in to the model you want:')), command('npm install -g opencode-ai'), command('opencode auth login'),
+      h('p', {}, L('ثبّته، واربطه بالموديل اللي تبيه:', 'Install it, and sign in to the model you want:')), command('npm install -g @opencode/cli'), command('opencode auth login'),
       h('p', {}, L('لو طلع لك في الترمنال رقم غير 4096، اكتبه هنا:', 'If the terminal shows a port other than 4096, enter it here:')),
       h('div', {}, h('input.input', { type: 'number', min: 1, max: 65535, value: oc.settings.port, 'aria-label': L('المنفذ', 'Port'), onchange: (e) => { oc.settings.port = e.target.value === '4096' ? '' : e.target.value; } })))),
   ];
   const locked = () => {
-    const input = h('input.input', { type: 'password', autocomplete: 'off', 'aria-label': L('كلمة مرور opencode', 'opencode password') });
-    return [h('h2', {}, L('opencode عليه كلمة مرور', 'opencode is protected by a password')), h('p', {}, L('اكتب اللي حطيتها في OPENCODE_SERVER_PASSWORD. ما نحفظها إلا لين تقفل الصفحة.', 'Enter the one you set in OPENCODE_SERVER_PASSWORD. It is kept only until you close the page.')),
-      h('form.row', { onsubmit: (e) => { e.preventDefault(); oc.settings.password = input.value; state = null; look(); } }, input, h('button.btn.main', { type: 'submit' }, L('اتصل', 'Connect')))];
+    const input = h('input.input', { type: 'password', autocomplete: 'off', required: true, 'aria-label': L('كلمة مرور opencode', 'opencode password') });
+    return [h('h2', {}, L('لقينا opencode، وباقي كلمة المرور', 'opencode is running; it needs its password')), h('p', {}, L('أوقفه في الترمنال (Ctrl+C) وشغّله بهذا الأمر، ونتصل لحالنا كل مرة:', 'Stop it in the terminal (Ctrl+C) and start it with this command. From then on this page connects by itself:')), command(oc.startCommand()),
+      h('p', {}, L('أو خله شغال، والصق هنا الكلمة اللي طلعت لك جنب server password:', 'Or leave it running and paste what the terminal shows after “server password”:')),
+      h('form.row', { onsubmit: (e) => { e.preventDefault(); oc.settings.password = input.value.trim().replace(/^server password\s+/, ''); state = null; look(); } }, input, h('button.btn.main', { type: 'submit' }, L('اتصل', 'Connect')))];
   };
   const ready = async (version) => {
     if (!r.host) return [errorText({ code: 'no-host-path' })];
@@ -147,7 +148,7 @@ export function fixTab(r, id) {
       h('div.row.between', {}, h('h2.row', {}, h('i.lamp'), L('نصلح مشروعك', 'Repairing your project')), h('button.btn', { type: 'button', disabled: live.stopping, onclick: stop }, L('وقّف', 'Stop'))),
       h('p', { role: 'status' }, live.now), live.events.length > 0 && log,
       h('p.small.soft', {}, L('خل هذي الصفحة وopencode مفتوحين. لو تقفلت، نكمل من نفس الخطوة. ولا تعدّل في ملفات المشروع لين نخلص.', 'Keep this page and opencode open. If the page closes, it carries on from the same step. Do not edit the project until it is finished.'))),
-    live.asks.map((a) => h('section.card.stack.applied.tone-wait', { role: 'alert' }, h('h2', {}, L('opencode يستأذنك', 'opencode asks for permission')), h('pre.wrap.mono', {}, a.metadata?.command || `${a.permission}: ${a.patterns.join(', ')}`),
+    live.asks.map((a) => h('section.card.stack.applied.tone-wait', { role: 'alert' }, h('h2', {}, L('opencode يستأذنك', 'opencode asks for permission')), h('pre.wrap.mono', {}, a.text),
       h('div.row', {}, h('button.btn.main', { type: 'button', onclick: () => reply(a, 'once') }, L('اسمح مرة', 'Allow once')), h('button.btn', { type: 'button', onclick: () => reply(a, 'always') }, L('اسمح دايم', 'Always allow')), h('button.btn', { type: 'button', onclick: () => reply(a, 'reject') }, L('لا', 'No'))))),
     run?.before && h('p.soft', {}, L(`بدينا بـ ${count(total(run.before), 'vuln')}`, `Started with ${count(total(run.before), 'vuln')}`), run.stages.findLast((s) => s.after)?.after && L(`، والحين ${count(total(run.stages.findLast((s) => s.after).after), 'vuln')}.`, `, now ${count(total(run.stages.findLast((s) => s.after).after), 'vuln')}.`)),
     run && h('ol.stack', {}, [...run.stages].reverse().map(stageRow))];
