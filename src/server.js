@@ -1,0 +1,184 @@
+import http from 'node:http';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import semver from 'semver';
+import { config } from './config.js';
+import { findProjects } from './projects.js';
+import { SCHEMA, analyze, loadGraph } from './analyze.js';
+import { simulate } from './simulate.js';
+import { impactOf } from './fixes.js';
+import { getPackument, getPackuments } from './registry.js';
+import { refreshCommands, updateCommands, isSafeName, isSafeVersion } from './commands.js';
+import { whatsNew } from './changelog.js';
+import { writeJson } from './util.js';
+
+const PUBLIC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8' };
+const HEADERS = {
+  'content-security-policy': "default-src 'self'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-resource-policy': 'same-origin',
+};
+
+class ApiError extends Error { constructor(status, code, detail) { super(code); Object.assign(this, { status, code, detail }); } }
+
+const jobs = new Map(); // project id -> { state, progress, error }
+let projects = [];
+
+async function refreshProjects() {
+  projects = await findProjects();
+  return projects;
+}
+async function projectById(id) {
+  // The folder is re-read so that edits made since the last look are picked up.
+  const p = (await refreshProjects()).find((x) => x.id === id);
+  if (!p) throw new ApiError(404, 'project-not-found');
+  if (p.error) throw new ApiError(422, p.error, p.detail);
+  return p;
+}
+const reportFile = (id) => path.join(config.dataDir, 'reports', `${id}.json`);
+const readReport = (id) => fs.readFile(reportFile(id), 'utf8').then(JSON.parse).then((r) => (r.schema === SCHEMA ? r : null)).catch(() => null);
+
+async function runScan(project) {
+  const job = { state: 'running', progress: { step: 'tree' } };
+  jobs.set(project.id, job);
+  try {
+    const report = await analyze(project, (p) => { job.progress = p; });
+    await writeJson(reportFile(project.id), report);
+    job.state = 'done';
+  } catch (e) {
+    console.error(`scan failed: ${project.path}:`, e);
+    Object.assign(job, { state: 'failed', error: { code: e.code || 'scan-failed', detail: e.message } });
+  }
+}
+
+// Simulations are heavy; run them one after another.
+let queue = Promise.resolve();
+const serial = (fn) => { const run = queue.then(fn); queue = run.catch(() => {}); return run; };
+
+const routes = {
+  'GET /api/projects': async () => {
+    await refreshProjects();
+    return {
+      root: config.projectsDir,
+      projects: await Promise.all(projects.map(async (p) => {
+        const r = await readReport(p.id);
+        const job = jobs.get(p.id);
+        return {
+          id: p.id, name: p.name, path: p.path, error: p.error, lockfile: p.lockfile, directCount: p.directCount, workspaces: p.workspaces?.length || 0,
+          scanning: job?.state === 'running',
+          last: r && { scannedAt: r.scannedAt, verdict: r.verdict, severity: r.severity, outdated: r.totals.outdated, all: r.totals.all, changed: r.hash !== p.hash },
+        };
+      })),
+    };
+  },
+  'POST /api/projects/:id/scan': async ({ id }) => {
+    const project = await projectById(id);
+    if (jobs.get(id)?.state !== 'running') runScan(project);
+    return { state: 'running' };
+  },
+  'GET /api/projects/:id/scan': async ({ id }) => jobs.get(id) || { state: 'idle' },
+  'GET /api/projects/:id/report': async ({ id }) => {
+    const project = await projectById(id);
+    const report = await readReport(id);
+    if (!report) throw new ApiError(404, 'no-report');
+    return { ...report, changed: report.hash !== project.hash };
+  },
+  // Impact and release notes of moving one direct dependency to any version.
+  'GET /api/projects/:id/update': async ({ id }, query) => {
+    const project = await projectById(id);
+    const report = await readReport(id);
+    const p = report?.packages.find((x) => x.key === query.get('key'));
+    const to = query.get('to');
+    if (!p || p.source !== 'registry') throw new ApiError(404, 'package-not-found');
+    const pack = await getPackument(p.pkg, true);
+    if (!semver.valid(to) || !pack.versions[to]) throw new ApiError(400, 'bad-version');
+    const { graph } = await loadGraph(project);
+    const { packs } = await getPackuments(new Set([...graph.nodes.values()].filter((n) => n.source === 'registry').map((n) => n.name)));
+    packs.set(p.pkg, pack);
+    const impact = impactOf(graph, packs, p.pkg, p.installed, to, project.node);
+    // Packages that only accept the old version have to move in the same command (react and react-dom, for example).
+    const together = impact.blockedBy.filter((b) => b.direct && b.compatibleLatest)
+      .flatMap((b) => report.packages.filter((x) => x.pkg === b.name && x.installed === b.version).map((x) => ({ p: x, to: b.compatibleLatest })));
+    const planned = [...report.plan.minor.items, ...report.plan.major.items].find((i) => i.key === p.key && i.to === to);
+    return {
+      impact,
+      together: together.map((x) => ({ key: x.p.key, name: x.p.name, from: x.p.installed, to: x.to })),
+      commands: updateCommands(graph.manager, [{ p, to }, ...together].map((x) => ({ name: x.p.name, pkg: x.p.pkg, target: x.to, workspaces: x.p.workspaces })))
+        .concat(planned?.also.length && graph.manager !== 'yarn' ? refreshCommands(graph.manager, planned.also, []) : []),
+      versions: Object.keys(pack.versions).filter((v) => semver.gt(v, p.installed) && !semver.prerelease(v)).sort(semver.rcompare).slice(0, 150),
+      news: await whatsNew(pack, p.installed, to),
+    };
+  },
+  'POST /api/projects/:id/simulate': async ({ id }, _q, body) => {
+    const project = await projectById(id);
+    const report = await readReport(id);
+    if (!report) throw new ApiError(404, 'no-report');
+    if (report.hash !== project.hash) throw new ApiError(409, 'project-changed');
+    const updates = (Array.isArray(body.updates) ? body.updates : []).map(({ key, to }) => {
+      const p = report.packages.find((x) => x.key === key);
+      if (!p || !isSafeName(p.name) || !isSafeName(p.pkg) || !isSafeVersion(to)) throw new ApiError(400, 'bad-update');
+      return { name: p.name, pkg: p.pkg, target: to, workspaces: p.workspaces };
+    });
+    const refresh = (Array.isArray(body.refresh) ? body.refresh : []).filter(isSafeName);
+    if (!updates.length && !refresh.length) throw new ApiError(400, 'bad-update');
+    return serial(() => simulate(project, { updates, refresh }));
+  },
+};
+
+const compiled = Object.entries(routes).map(([k, fn]) => {
+  const [method, pattern] = k.split(' ');
+  return { method, fn, re: new RegExp(`^${pattern.replace(/:(\w+)/g, '(?<$1>[a-f0-9]{12})')}$`) };
+});
+
+/** Reject requests from other sites (CSRF) and names that merely resolve to this machine (DNS rebinding). */
+function guard(req) {
+  const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) throw new ApiError(403, 'bad-host');
+  const site = req.headers['sec-fetch-site'];
+  if (site && !['same-origin', 'none'].includes(site)) throw new ApiError(403, 'cross-site');
+  if (req.method === 'POST' && !(req.headers['content-type'] || '').startsWith('application/json')) throw new ApiError(415, 'json-only');
+}
+
+async function readBody(req) {
+  let size = 0;
+  const parts = [];
+  for await (const c of req) {
+    if ((size += c.length) > 500_000) throw new ApiError(413, 'too-large');
+    parts.push(c);
+  }
+  if (!size) return {};
+  try { return JSON.parse(Buffer.concat(parts)) || {}; } catch { throw new ApiError(400, 'bad-json'); }
+}
+
+async function serveStatic(pathname, res) {
+  const file = path.join(PUBLIC, path.normalize(pathname === '/' ? '/index.html' : pathname));
+  if (!file.startsWith(PUBLIC + path.sep)) throw new ApiError(404, 'not-found');
+  const data = await fs.readFile(file).catch(() => { throw new ApiError(404, 'not-found'); });
+  res.writeHead(200, { ...HEADERS, 'content-type': TYPES[path.extname(file)] || 'application/octet-stream', 'cache-control': file.includes('fonts') ? 'max-age=604800' : 'no-cache' });
+  res.end(data);
+}
+
+export const server = http.createServer(async (req, res) => {
+  const json = (status, body) => { res.writeHead(status, { ...HEADERS, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(body)); };
+  try {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/health') return json(200, { ok: true });
+    guard(req);
+    if (!url.pathname.startsWith('/api/')) return await serveStatic(decodeURIComponent(url.pathname), res);
+    for (const r of compiled) {
+      const m = r.method === req.method && r.re.exec(url.pathname);
+      if (m) return json(200, await r.fn(m.groups || {}, url.searchParams, req.method === 'POST' ? await readBody(req) : {}));
+    }
+    throw new ApiError(404, 'not-found');
+  } catch (e) {
+    if (!(e instanceof ApiError)) console.error(e);
+    json(e.status && e instanceof ApiError ? e.status : 500, { error: e.code || 'internal', detail: e.detail || (e instanceof ApiError ? null : e.message) });
+  }
+});
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  server.requestTimeout = 0;
+  server.listen(config.port, config.host, () => console.log(`npm-guard is ready: http://localhost:${config.port}  (projects: ${config.projectsDir})`));
+  for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0));
+}
