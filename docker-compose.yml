@@ -10,8 +10,9 @@ services:
       - "127.0.0.1:${PORT:-7070}:7070"
     volumes:
       # The folder you pick projects from: your home folder unless PROJECTS_DIR says otherwise.
-      # Read-only, so the container cannot change anything in it.
-      - "${PROJECTS_DIR:-${HOME:-${USERPROFILE:-..}}}:/projects:ro"
+      # Writable so the page can apply updates; it only ever writes package.json and package-lock.json of
+      # projects you added, when you press the button. PROJECTS_MODE=ro in .env makes it read-only.
+      - "${PROJECTS_DIR:-${HOME:-${USERPROFILE:-..}}}:/projects:${PROJECTS_MODE:-rw}"
       - npm-guard-data:/data
     environment:
       # Lets the page show and accept paths as they are on your computer.

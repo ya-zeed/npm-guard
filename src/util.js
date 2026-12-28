@@ -73,12 +73,28 @@ export async function writeJson(file, value) {
   await fs.rename(tmp, file);
 }
 
-export const inRange = (v, range) => {
-  try { return semver.satisfies(v, range, { includePrerelease: true, loose: true }); } catch { return false; }
+/** Reading a range is slow and the same few thousand come up again and again, so each is read once. */
+const parsed = (make) => {
+  const seen = new Map();
+  return (text) => {
+    if (seen.has(text)) return seen.get(text);
+    if (seen.size > 100_000) seen.clear();
+    let value = null;
+    try { value = make(text); } catch { /* not a version or range */ }
+    seen.set(text, value);
+    return value;
+  };
 };
+const versionOf = parsed((v) => new semver.SemVer(v, { loose: true }));
+const withPre = parsed((r) => new semver.Range(r, { includePrerelease: true, loose: true }));
+const withoutPre = parsed((r) => new semver.Range(r, { loose: true }));
+const test = (range, v) => { const version = range && versionOf(v); return version ? range.test(version) : false; };
+export const inRange = (v, range) => test(withPre(range), v);
+/** As npm decides when it installs: prereleases only when the range names one. */
+export const satisfies = (v, range) => test(withoutPre(range), v);
 
 /** Same major, treating 0.x minors as majors the way ^ does. */
-export const compatible = (from, to) => semver.satisfies(to, `^${from}`, { includePrerelease: true });
+export const compatible = (from, to) => inRange(to, `^${from}`);
 
 export function diffType(from, to) {
   if (!semver.valid(from) || !semver.valid(to) || !semver.gt(to, from)) return 'none';

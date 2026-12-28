@@ -36,15 +36,57 @@ export function moveRow(i, id, inGroup) {
     i.introduces?.length > 0 && h('span.small.sev.moderate', {}, icon('moderate'), L(`ويضيف ${count(i.introduces.length, 'vuln')}`, `adds ${count(i.introduces.length, 'vuln')}`)));
 }
 
-export function trial(id, body, label, main) {
+/** Try an update on a copy, or write it into the project. `risk`: 'major' or 'angular' adds a warning first. */
+export function trial(id, body, { label, main, risk, canApply = true } = {}) {
   const out = h('div.out', { 'aria-live': 'polite' });
-  const btn = h(`button.btn${main ? '.main' : ''}`, { type: 'button', onclick: async () => {
-    btn.disabled = true;
-    out.replaceChildren(h('p.soft', {}, L('نجرّب على نسخة مؤقتة… ممكن ياخذ دقيقة.', 'Trying it on a temporary copy… this can take a minute.')));
-    try { out.replaceChildren(trialResult(await api(`/projects/${id}/simulate`, body))); } catch (e) { out.replaceChildren(errorText(e)); }
-    btn.disabled = false;
-  } }, icon('flask'), label || L('جرّب بدون تعديل مشروعك', 'Try without touching your project'));
-  return h('div.stack', {}, h('div', {}, btn), out);
+  const buttons = [];
+  const run = async (text, job) => {
+    for (const b of buttons) b.disabled = true;
+    out.replaceChildren(h('p.soft', {}, text));
+    try { await job(); } catch (e) { out.replaceChildren(errorText(e)); }
+    for (const b of buttons) b.disabled = false;
+  };
+  const write = (force) => run(L('نجرّبه أول، ولو نجح نكتبه في مشروعك… ممكن ياخذ دقيقة.', 'Trying it first, then writing it to your project… this can take a minute.'), async () => {
+    const r = await api(`/projects/${id}/apply`, { ...body, force });
+    if (r.applied) { document.dispatchEvent(new CustomEvent('project-written', { detail: id })); return; }
+    out.replaceChildren(h('div.stack', {}, h('p', {}, h('strong', {}, L('ما كتبنا شيء في مشروعك.', 'Nothing was written to your project.'))), trialResult(r.trial),
+      r.confirm && h('div', {}, h('button.btn', { type: 'button', onclick: () => write(true) }, L('طبّق على أي حال', 'Apply anyway')))));
+  });
+  const ask = () => {
+    const yes = h('button.btn.main', { type: 'button', onclick: () => write(false) }, icon('wrench'), L('نعم، طبّق', 'Yes, apply'));
+    out.replaceChildren(h('div.note.stack.tone-wait', {}, h('p', {}, L('بنغيّر النسخ في ', 'This changes the versions in '), h('code', {}, 'package.json'), L(' وملف القفل حق npm. ناخذ نسخة من الملفات قبل، وتقدر ترجّعها بضغطة.', ' and npm’s lockfile. The files are copied first, and one click brings them back.')),
+      risk && h('p', {}, risk === 'angular'
+        ? L('هذا يغيّر نسخ Angular بس، وما يعدّل كودك. لو تبي كودك يتعدل معها، استخدم أوامر ng update بدل هذا الزر.', 'This only changes the Angular versions, not your code. To have your code migrated as well, use the ng update commands instead of this button.')
+        : L('فيه تغييرات كبيرة ممكن تكسر كودك. شغّل مشروعك واختباراتك بعدها.', 'It includes major changes that can break your code. Run your project and its tests afterwards.')),
+      h('div.row', {}, yes, h('button.btn', { type: 'button', onclick: () => { out.replaceChildren(); buttons[1].focus(); } }, L('لا', 'No')))));
+    yes.focus();
+  };
+  buttons.push(h('button.btn', { type: 'button', onclick: () => run(L('نجرّب على نسخة مؤقتة… ممكن ياخذ دقيقة.', 'Trying it on a temporary copy… this can take a minute.'), async () => out.replaceChildren(trialResult(await api(`/projects/${id}/simulate`, body)))) },
+    icon('flask'), label || L('جرّب بدون تعديل مشروعك', 'Try without touching your project')));
+  if (canApply) buttons.push(h(`button.btn${main ? '.main' : ''}`, { type: 'button', onclick: ask }, icon('wrench'), main ? L('طبّق الخطة على مشروعي', 'Apply the plan to my project') : L('طبّق على مشروعي', 'Apply to my project')));
+  return h('div.stack', {}, h('div.row', {}, buttons), out);
+}
+
+/** What was written last, what is left to do, and the way back. */
+export function appliedCard(id, a) {
+  const out = h('div.out', { 'aria-live': 'polite' });
+  const undo = async (force) => {
+    try {
+      await api(`/projects/${id}/undo`, { force });
+      document.dispatchEvent(new CustomEvent('project-written', { detail: id }));
+    } catch (e) {
+      out.replaceChildren(e.code !== 'edited-since' ? errorText(e) : h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('هذا الملف تغيّر بعد التحديث: ', 'This file changed after the update: '), h('code', {}, e.detail), L('. لو رجّعناه، يروح أي تعديل سويته فيه بعدها.', '. Bringing it back drops whatever was changed in it since.')),
+        h('div', {}, h('button.btn', { type: 'button', onclick: () => undo(true) }, L('رجّعه على أي حال', 'Bring it back anyway')))));
+    }
+  };
+  return h(`section.card.stack.tone-${a.installed ? 'ok' : 'wait'}.applied`, {},
+    h('div.stack.tight', {}, h('h2', {}, a.installed ? L('التحديث انكتب وتثبّت', 'The update is written and installed') : L('التحديث انكتب في ملفاتك، وباقي تثبّته', 'The update is in your files; now install it')),
+      h('p.soft', {}, L(`${count(a.moved.length, 'pkg')} تغيّرت نسختها في `, `${count(a.moved.length, 'pkg')} moved in `), h('span.mono', {}, a.files.join(', ')), ` · ${date(a.at, true)}`)),
+    !a.installed && [h('p', {}, L('مشروعك للحين يشتغل بالنسخ القديمة. شغّل هذا داخل مجلد المشروع، ثم جرّب مشروعك واختباراتك:', 'Your project still runs the old versions. Run this inside the project folder, then check your project and its tests:')), a.next.map(command),
+      !a.lock && h('p.small.soft', {}, L('ملف القفل يتحدّث وقت التثبيت. أعد الفحص بعده عشان تشوف النتيجة الصحيحة.', 'The lockfile is updated during the install. Scan again afterwards to see the real result.'))],
+    a.manual.length > 0 && h('p.small', {}, L('هذي ما تغيّرت لأن نسختها مكتوبة برا package.json: ', 'Not changed, because their version is kept outside package.json: '), h('span.mono', {}, a.manual.join(', '))),
+    h('div.row', {}, h('button.btn', { type: 'button', onclick: () => undo(false) }, icon('refresh'), L('رجّع الملفات مثل ما كانت', 'Bring the old files back')),
+      h('button.btn.quiet', { type: 'button', onclick: async (e) => { const box = e.target.closest('.applied'); await api(`/projects/${id}/applied/hide`, {}).catch(() => {}); box.remove(); } }, L('تمام، اخفِ هذا', 'Done, hide this'))), out);
 }
 export function trialResult(s) {
   if (!s.ok) {

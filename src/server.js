@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { addProjects, browse, hostPath, pickedProjects, removeProject } from './library.js';
 import { SCHEMA, analyze, loadGraph } from './analyze.js';
 import { simulate } from './simulate.js';
+import { applyUpdate, hideApplied, lastApplied, undoApplied } from './apply.js';
 import { FixFinder, impactOf } from './fixes.js';
 import { Aligner } from './align.js';
 import { AdvisoryDb } from './advisories.js';
@@ -97,7 +98,7 @@ const routes = {
     const project = await projectById(id);
     const report = await readReport(id);
     if (!report) throw new ApiError(404, 'no-report');
-    return { ...report, changed: report.hash !== project.hash };
+    return { ...report, changed: report.hash !== project.hash, applied: await lastApplied(project) };
   },
   // Impact and release notes of moving one direct dependency to any version.
   'GET /api/projects/:id/update': async ({ id }, query) => {
@@ -137,20 +138,36 @@ const routes = {
     };
   },
   'POST /api/projects/:id/simulate': async ({ id }, _q, body) => {
-    const project = await projectById(id);
-    const report = await readReport(id);
-    if (!report) throw new ApiError(404, 'no-report');
-    if (report.hash !== project.hash) throw new ApiError(409, 'project-changed');
-    const updates = (Array.isArray(body.updates) ? body.updates : []).map(({ key, to }) => {
-      const p = report.packages.find((x) => x.key === key);
-      if (!p || !isSafeName(p.name) || !isSafeName(p.pkg) || !isSafeVersion(to)) throw new ApiError(400, 'bad-update');
-      return { name: p.name, pkg: p.pkg, target: to, workspaces: p.workspaces };
-    });
-    const refresh = (Array.isArray(body.refresh) ? body.refresh : []).filter(isSafeName);
-    if (!updates.length && !refresh.length) throw new ApiError(400, 'bad-update');
+    const { project, updates, refresh } = await updateRequest(id, body);
     return serial(() => simulate(project, { updates, refresh }));
   },
+  // The only routes that write to the user's files.
+  'POST /api/projects/:id/apply': async ({ id }, _q, body) => {
+    const { project, report, updates, refresh } = await updateRequest(id, body);
+    return serial(() => applyUpdate(project, { updates, refresh, manager: report.project.manager, force: body.force === true }));
+  },
+  'POST /api/projects/:id/undo': async ({ id }, _q, body) => {
+    const project = await projectById(id);
+    return serial(() => undoApplied(project, body.force === true));
+  },
+  'POST /api/projects/:id/applied/hide': async ({ id }) => { await hideApplied(id); return { ok: true }; },
 };
+
+/** Check what the page asks for against the saved report, so only known packages and real versions get through. */
+async function updateRequest(id, body) {
+  const project = await projectById(id);
+  const report = await readReport(id);
+  if (!report) throw new ApiError(404, 'no-report');
+  if (report.hash !== project.hash) throw new ApiError(409, 'project-changed');
+  const updates = (Array.isArray(body.updates) ? body.updates : []).map(({ key, to }) => {
+    const p = report.packages.find((x) => x.key === key);
+    if (!p || !isSafeName(p.name) || !isSafeName(p.pkg) || !isSafeVersion(to)) throw new ApiError(400, 'bad-update');
+    return { name: p.name, pkg: p.pkg, target: to, workspaces: p.workspaces };
+  });
+  const refresh = (Array.isArray(body.refresh) ? body.refresh : []).filter(isSafeName);
+  if (!updates.length && !refresh.length) throw new ApiError(400, 'bad-update');
+  return { project, report, updates, refresh };
+}
 
 const compiled = Object.entries(routes).map(([k, fn]) => {
   const [method, pattern] = k.split(' ');
@@ -210,6 +227,8 @@ export const server = http.createServer(async (req, res) => {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   server.requestTimeout = 0;
+  // A long analysis must not make idle browser connections expire the moment they are used again.
+  server.keepAliveTimeout = 60_000;
   server.listen(config.port, config.host, () => console.log(`npm-guard is ready: http://localhost:${config.port}  (folder: ${hostPath('.')})`));
   for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => process.exit(0));
 }

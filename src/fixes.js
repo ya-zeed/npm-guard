@@ -7,7 +7,7 @@
  * itself has to move.
  */
 import semver from 'semver';
-import { WEIGHT, compatible, diffType, inRange } from './util.js';
+import { WEIGHT, compatible, diffType, inRange, satisfies } from './util.js';
 import { versionsOf } from './registry.js';
 
 export class FixFinder {
@@ -52,7 +52,7 @@ export class FixFinder {
     const key = `${name}@${spec}`;
     if (!this.picks.has(key)) {
       const pack = this.packs.get(name);
-      const fits = pack ? versionsOf(pack).filter((v) => semver.satisfies(v, spec, { loose: true })) : [];
+      const fits = pack ? versionsOf(pack).filter((v) => satisfies(v, spec)) : [];
       this.picks.set(key, fits.includes(pack?.latest) ? pack.latest : fits.find((v) => !pack.versions[v].deprecated) || fits[0] || null);
     }
     return this.picks.get(key);
@@ -67,7 +67,7 @@ export class FixFinder {
     for (const n of this.resolve(name, version)) {
       if (!n.spec) continue;
       for (const v of installedVersions.get(n.name) || []) {
-        if (v !== n.version && semver.satisfies(v, n.spec, { loose: true }) && weight(this.residual(n.name, v)) + this.db.match(n.name, v).length > weight(this.residual(n.name, n.version))) out.add(n.name);
+        if (v !== n.version && satisfies(v, n.spec) && weight(this.residual(n.name, v)) + this.db.match(n.name, v).length > weight(this.residual(n.name, n.version))) out.add(n.name);
       }
     }
     return [...out];

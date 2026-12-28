@@ -1,10 +1,12 @@
 /** The list-style screens: plan, vulnerabilities, packages and warnings. */
 import { L, command, count, date, h, icon } from './ui.js';
-import { SEV, also, diffTag, groupNotes, groupTitle, howToFix, move, moveRow, pkgHref, sev, sevName, trial, vulnCard, vulnsOf, worst } from './parts.js';
+import { SEV, also, appliedCard, diffTag, groupNotes, groupTitle, howToFix, move, moveRow, pkgHref, sev, sevName, trial, vulnCard, vulnsOf, worst } from './parts.js';
 
 export function planTab(r, id) {
   const { plan } = r;
   const steps = [];
+  const npm = r.project.manager === 'npm';
+  const riskOf = (items) => (items.some((i) => i.name === '@angular/core' && i.kind === 'major') ? 'angular' : items.some((i) => i.kind === 'major') ? 'major' : null);
   const upd = (items) => items.map((i) => ({ key: i.key, to: i.to }));
   const fixes = (n) => h('span.sev.good', {}, icon('good'), L(`يحل ${count(n, 'vuln')}`, `Fixes ${count(n, 'vuln')}`));
   const step = (title, note, n, ...kids) => steps.push(h('li.card.step.stack', {}, h('div.stack.tight', {}, h('div.row.between', {}, h('h2', {}, h('span.n.num', {}, String(steps.length + 1)), title), n > 0 && fixes(n)), h('p.soft', {}, note)), kids));
@@ -13,15 +15,14 @@ export function planTab(r, id) {
     plan.remove.map((m) => h('div.stack.tight', {}, h('div.row', {}, h('a.pkg', { href: pkgHref(id, r.packages.find((p) => p.pkg === m.name)?.key || `~${m.name}`) }, m.name), sev('critical')), m.commands.map(command),
       m.via.length > 0 && h('p.small', {}, L('وصلت لك عن طريق: ', 'It came in through: '), m.via.map((k) => [h('a.pkg', { href: pkgHref(id, k) }, k), ' ']), L('حدّثها لنسخة ما تستخدمها، أو احذفها بعد.', 'Update that package to a release without it, or remove it too.')))));
   if (plan.refresh.commands.length) step(L('حدّث المكتبات الداخلية', 'Refresh nested packages'), L('هذي مكتبات تستخدمها مكتباتك. تتحدث ضمن النطاق المسموح، فاحتمال إنها تكسر شيء قليل.', 'These are packages your packages use. They move inside the ranges already allowed, so breakage is unlikely.'), plan.refresh.resolves.length,
-    plan.refresh.commands.map(command), trial(id, { refresh: plan.refresh.names }));
+    plan.refresh.commands.map(command), trial(id, { refresh: plan.refresh.names }, { canApply: npm && !r.project.estimated }));
   if (plan.minor.items.length) step(L('حدّث المكتبات المتوافقة', 'Apply compatible updates'), L('نفس الإصدار الرئيسي، فالمفروض كودك يشتغل بدون تعديل. شغّل اختباراتك بعدها.', 'Same major version, so your code should keep working. Run your tests afterwards.'), plan.minor.resolves.length,
     h('div.moves', {}, plan.minor.items.map((i) => moveRow(i, id))), plan.minor.commands.map(command), trial(id, { updates: upd(plan.minor.items), refresh: also(plan.minor.items) }));
-  const npm = r.project.manager === 'npm';
   const group = (g) => {
-    if (g.items.length === 1) return h('div.stack.tight', {}, moveRow(g.items[0], id), g.commands.map(command), trial(id, { updates: upd(g.items), refresh: also(g.items) }));
+    if (g.items.length === 1) return h('div.stack.tight', {}, moveRow(g.items[0], id), g.commands.map(command), trial(id, { updates: upd(g.items), refresh: also(g.items) }, { risk: riskOf(g.items) }));
     const t = groupTitle(g);
     return h('div.sub.group.stack', {}, h('div.row.between', {}, h('h3.row', {}, h('span', {}, t.name), move(t.from, t.to), h('span.chip', {}, L(`${count(g.items.length, 'pkg')} مع بعض`, `${count(g.items.length, 'pkg')} together`))), g.resolves.length > 0 && fixes(g.resolves.length)),
-      h('div.moves', {}, g.items.map((i) => moveRow(i, id, true))), g.commands.map(command), groupNotes(g, npm), trial(id, { updates: upd(g.items), refresh: also(g.items) }));
+      h('div.moves', {}, g.items.map((i) => moveRow(i, id, true))), g.commands.map(command), groupNotes(g, npm), trial(id, { updates: upd(g.items), refresh: also(g.items) }, { risk: riskOf(g.items) }));
   };
   if (plan.major.groups.length) step(L('التحديثات الكبيرة، مجموعة مجموعة', 'Major updates, one group at a time'), L('فيها تغييرات ممكن تكسر كودك. المكتبات المربوطة ببعض تتحدث في أمر واحد، وإلا npm يرفضها. افتح المكتبة وشوف وش تغيّر قبل ما تحدّثها.', 'These can break your code. Linked packages move in one command, otherwise npm refuses them. Open a package to see what changed before you update.'), plan.major.resolves.length,
     plan.major.groups.map(group));
@@ -40,8 +41,9 @@ export function planTab(r, id) {
 
   const everything = [...plan.minor.items.filter((i) => !plan.major.items.some((m) => m.key === i.key)), ...plan.major.items];
   return h('div.stack', {},
+    r.applied && appliedCard(id, r.applied),
     security ? null : h('div.note.tone-ok', {}, r.verdict === 'incomplete' ? L('ما فيه خطة أمنية لأن الفحص ما اكتمل.', 'No security plan because the scan is incomplete.') : L('ما فيه شيء أمني يحتاج تحديث.', 'Nothing needs a security update.')),
-    [plan.refresh.names.length, plan.minor.items.length, plan.major.items.length].filter(Boolean).length > 1 && h('div.card.stack', {}, h('div.stack.tight', {}, h('h2', {}, L('تبي تعرف النتيجة قبل ما تبدأ؟', 'Want to see the result first?')), h('p.soft', {}, L('نطبق الخطة كلها على نسخة مؤقتة ونقول لك كم ثغرة تبقى. مشروعك ما يتغير.', 'We apply the whole plan to a temporary copy and count what is left. Your project does not change.'))), trial(id, { updates: upd(everything), refresh: [...new Set([...plan.refresh.names, ...also(everything)])] }, L('جرّب الخطة كاملة', 'Try the whole plan'), true)),
+    [plan.refresh.names.length, plan.minor.items.length, plan.major.items.length].filter(Boolean).length > 1 && h('div.card.stack', {}, h('div.stack.tight', {}, h('h2', {}, L('تبي تعرف النتيجة قبل ما تبدأ؟', 'Want to see the result first?')), h('p.soft', {}, L('نطبق الخطة كلها على نسخة مؤقتة ونقول لك كم ثغرة تبقى. وإذا عجبتك النتيجة، نكتبها في مشروعك.', 'We apply the whole plan to a temporary copy and count what is left. If you like the result, we write it to your project.'))), trial(id, { updates: upd(everything), refresh: [...new Set([...plan.refresh.names, ...also(everything)])] }, { label: L('جرّب الخطة كاملة', 'Try the whole plan'), main: true, risk: riskOf(everything) })),
     h('ol.stack', {}, steps),
     routine.length > 0 && h('section.stack', {}, h('div.stack.tight', {}, h('h2', {}, L('تحديثات عادية', 'Routine updates')), h('p.soft', {}, L('ما لها علاقة بثغرات، بس تخليك قريب من آخر إصدار.', 'Not related to vulnerabilities; they keep you close to the latest release.'))), h('div.list', {}, routine)));
 }

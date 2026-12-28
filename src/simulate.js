@@ -12,7 +12,8 @@ import { getPackuments } from './registry.js';
 import { compatible, inRange } from './util.js';
 import { config } from './config.js';
 
-export async function simulate(project, { updates = [], refresh = [] }) {
+/** @param keep called with the throwaway folder once the update went through, before it is deleted */
+export async function simulate(project, { updates = [], refresh = [] }, keep) {
   const { graph, text } = await loadGraph(project);
   const isNpm = graph.manager === 'npm';
   return withTemp(async (dir) => {
@@ -60,6 +61,7 @@ export async function simulate(project, { updates = [], refresh = [] }) {
       return { ok: false, code: e.code, message: e.message, exact: isNpm, dropped };
     }
 
+    await keep?.({ dir, dropped, npm });
     const after = await readTree(dir, project);
     const [dbA, dbB] = [await vulnerabilitiesIn(base), await vulnerabilitiesIn(after)];
     const A = hits(base, dbA), B = hits(after, dbB);

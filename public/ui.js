@@ -129,6 +129,12 @@ export function errorText(e) {
     'outside-root': L('هذا المسار برا المجلد اللي تقدر الأداة تشوفه. لو مشاريعك في قرص ثاني، حط مساره في PROJECTS_DIR داخل ملف \u2066.env\u2069 وأعد التشغيل. المجلد الحالي:', 'This path is outside the folder this tool can see. If your projects are on another drive, set PROJECTS_DIR in .env and restart. Current folder:'),
     'bad-package-json': L('ملف package.json فيه خطأ وما انقرأ.', 'package.json could not be read.'),
     'project-changed': L('مشروعك تغيّر بعد آخر فحص. أعد الفحص أول.', 'The project changed since the last scan. Scan it again first.'),
+    'read-only': L('المجلد مربوط للقراءة فقط، فما نقدر نكتب فيه. احذف ⁦PROJECTS_MODE=ro⁩ من ملف ⁦.env⁩ وأعد التشغيل، أو شغّل الأوامر بنفسك.', 'The folder is mounted read-only, so nothing can be written. Remove PROJECTS_MODE=ro from .env and restart, or run the commands yourself.'),
+    'no-write-access': L('الحاوية ما عندها صلاحية تكتب في هذا المجلد. شغّل الأوامر المكتوبة بنفسك.', 'The container is not allowed to write in this folder. Run the commands shown yourself.'),
+    'not-a-plain-file': L('هذا الملف رابط لمكان ثاني، فما عدّلنا فيه. شغّل الأوامر المكتوبة بنفسك.', 'This file is a link to somewhere else, so it was left alone. Run the commands shown yourself.'),
+    'version-kept-elsewhere': L('نسخة هذي المكتبات مكتوبة برا package.json (مثل pnpm-workspace.yaml)، فعدّلها هناك:', 'The version of these packages is kept outside package.json (for example in pnpm-workspace.yaml). Change it there:'),
+    'use-the-commands': L('هذي الخطوة ما تتغير فيها ملفات نقدر نكتبها. شغّل الأمر المكتوب بنفسك.', 'This step changes no file we can write. Run the command shown yourself.'),
+    'nothing-to-undo': L('ما فيه تحديث نرجّعه.', 'There is no update to undo.'),
     ENOTFOUND: L('ما فيه اتصال بالإنترنت.', 'No internet connection.'),
   };
   const msg = known[e.code] || (e instanceof TypeError ? L('السيرفر المحلي ما يرد. تأكد إن الحاوية شغالة.', 'The local server is not responding. Check that the container is running.') : L('صار خطأ وما اكتملت العملية.', 'Something failed and the operation did not finish.'));

@@ -242,6 +242,8 @@ async function route() {
     center(errorText(e), h('a', { href: '#/' }, L('كل المشاريع', 'All projects')));
   }
 }
+// Files were written: scan again, and show what is left to do at the top of the plan.
+document.addEventListener('project-written', ({ detail: id }) => { if (nav.id === id) { nav.view = 'plan'; startScan(id); } });
 addEventListener('hashchange', route);
 applyLang();
 route();
