@@ -82,6 +82,12 @@ test('rejects other sites and rebinding hosts', async () => {
   assert.equal((await call('/api/projects', { headers: { 'sec-fetch-site': 'cross-site' } })).status, 403);
   assert.equal((await call(`/api/projects/${id}/scan`, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: '{}' })).status, 415);
 });
+test('the page opens from a link on another site, its data does not', async () => {
+  const headers = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' };
+  assert.equal((await call('/', { headers })).status, 200);
+  for (const p of ['/api/projects', '/api/folders']) assert.equal((await call(p, { headers })).status, 403, p);
+  assert.equal((await call('/', { headers: { ...headers, host: 'evil.example' } })).status, 403);
+});
 test('unknown ids are 404, not a path', async () => {
   assert.equal((await call('/api/projects/aaaaaaaaaaaa/report')).status, 404);
   assert.equal((await call('/api/projects/..%2f..%2fetc/report')).status, 404);

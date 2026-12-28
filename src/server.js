@@ -145,9 +145,11 @@ const compiled = Object.entries(routes).map(([k, fn]) => {
 });
 
 /** Reject requests from other sites (CSRF) and names that merely resolve to this machine (DNS rebinding). */
-function guard(req) {
+function guard(req, isApi) {
   const host = (req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
   if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) throw new ApiError(403, 'bad-host');
+  // The page itself holds no data and may be opened from a link anywhere; only the data behind it is private.
+  if (!isApi) return;
   const site = req.headers['sec-fetch-site'];
   if (site && !['same-origin', 'none'].includes(site)) throw new ApiError(403, 'cross-site');
   if (req.method === 'POST' && !(req.headers['content-type'] || '').startsWith('application/json')) throw new ApiError(415, 'json-only');
@@ -177,8 +179,9 @@ export const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname === '/health') return json(200, { ok: true });
-    guard(req);
-    if (!url.pathname.startsWith('/api/')) return await serveStatic(decodeURIComponent(url.pathname), res);
+    const isApi = url.pathname.startsWith('/api/');
+    guard(req, isApi);
+    if (!isApi) return await serveStatic(decodeURIComponent(url.pathname), res);
     for (const r of compiled) {
       const m = r.method === req.method && r.re.exec(url.pathname);
       if (m) return json(200, await r.fn(m.groups || {}, url.searchParams, req.method === 'POST' ? await readBody(req) : {}));
