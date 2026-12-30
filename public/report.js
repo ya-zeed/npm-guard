@@ -16,7 +16,7 @@ export function toMarkdown(r, alertText) {
   if (!r.sources.npm.ok) out.push(`> ${L('جزء من فحص الثغرات ما اكتمل.', 'Part of the vulnerability lookup failed.')}`, '');
   if (!r.sources.osv.ok) out.push(`> ${L('قائمة الحزم الخبيثة (OSV) ما انفحصت.', 'The malicious-package list (OSV) was not checked.')}`, '');
 
-  out.push(`## ${L('خطة التحديث', 'Update plan')}`, '');
+  out.push(`## ${L('الخطة الأمنية', 'Security plan')}`, '');
   const fixes = (n) => L(`يحل ${count(n, 'vuln')}`, `fixes ${count(n, 'vuln')}`);
   let n = 0;
   if (plan.remove.length) {
@@ -37,6 +37,12 @@ export function toMarkdown(r, alertText) {
     if (plan.unfixable.override) out.push(`${plan.unfixable.override.file}:`, '', `\`\`\`\n${plan.unfixable.override.code}\n\`\`\``, '');
   }
   if (!n) out.push(L('ما فيه تحديثات أمنية مطلوبة.', 'No security updates needed.'), '');
+
+  const later = [[L('خفيفة', 'Small'), plan.routineMinor.groups], [L('إصدارات جديدة', 'New major versions'), plan.routineMajor.groups]].filter(([, g]) => g.length);
+  if (later.length) {
+    out.push(`## ${L('تحديثات مو أمنية', 'Updates that are not about security')}`, '');
+    for (const [name, groups] of later) out.push(`### ${name}`, '', ...[...new Map(groups.flatMap((g) => g.items).map((i) => [i.key, i])).values()].map((i) => `- \`${i.name}\` ${i.from} → ${i.to}`), '');
+  }
 
   out.push(`## ${L('الثغرات', 'Vulnerabilities')} (${r.vulns.length})`, '');
   for (const v of r.vulns) {

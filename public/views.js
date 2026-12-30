@@ -1,6 +1,7 @@
 /** The list-style screens: plan, vulnerabilities, packages and warnings. */
 import { L, command, count, date, h, icon } from './ui.js';
-import { SEV, also, appliedCard, diffTag, groupNotes, groupTitle, howToFix, move, moveRow, pkgHref, sev, sevName, trial, vulnCard, vulnsOf, worst } from './parts.js';
+import { wished } from './doctor.js';
+import { SEV, also, appliedCard, diffTag, groupNotes, groupTitle, howToFix, move, moveRow, pkgHref, sev, sevName, trial, viewHref, vulnCard, vulnsOf, worst } from './parts.js';
 
 export function planTab(r, id) {
   const { plan } = r;
@@ -35,18 +36,50 @@ export function planTab(r, id) {
       plan.unfixable.override && [h('p.small', {}, L('لإجبار النسخة الآمنة، أضف هذا في ', 'To force the safe version, add this to '), h('code', {}, plan.unfixable.override.file), L(' ثم ثبّت المكتبات من جديد:', ' and install again:')), command(plan.unfixable.override.code)]);
   }
   const security = steps.length;
-  const routine = [];
-  if (plan.routineMinor.items.length) routine.push(h('details.fold', {}, h('summary', {}, h('strong', {}, L('تحديثات متوافقة', 'Compatible updates')), h('span.soft', {}, count(plan.routineMinor.items.length, 'pkg'))), h('div.in.stack', {}, h('div.moves', {}, plan.routineMinor.items.map((i) => moveRow(i, id))), plan.routineMinor.commands.map(command), trial(id, { updates: upd(plan.routineMinor.items) }))));
-  if (plan.routineMajor.items.length) routine.push(h('details.fold', {}, h('summary', {}, h('strong', {}, L('تحديثات كبيرة', 'Major updates')), h('span.soft', {}, count(plan.routineMajor.items.length, 'pkg'))), h('div.in.stack', {}, h('p.small.soft', {}, L('مو مستعجلة. افتح المكتبة وشوف التغييرات قبل ما تحدّثها.', 'No rush. Open a package to see the changes before updating.')), plan.routineMajor.groups.map((g) => (g.items.length > 1 ? group(g) : moveRow(g.items[0], id))))));
-
   const everything = [...plan.minor.items.filter((i) => !plan.major.items.some((m) => m.key === i.key)), ...plan.major.items];
   return h('div.stack', {},
     r.applied && appliedCard(id, r.applied),
     security ? null : h('div.note.tone-ok', {}, r.verdict === 'incomplete' ? L('ما فيه خطة أمنية لأن الفحص ما اكتمل.', 'No security plan because the scan is incomplete.') : L('ما فيه شيء أمني يحتاج تحديث.', 'Nothing needs a security update.')),
     [plan.refresh.names.length, plan.minor.items.length, plan.major.items.length].filter(Boolean).length > 1 && h('div.card.stack', {}, h('div.stack.tight', {}, h('h2', {}, L('تبي تعرف النتيجة قبل ما تبدأ؟', 'Want to see the result first?')), h('p.soft', {}, L('نطبق الخطة كلها على نسخة مؤقتة ونقول لك كم ثغرة تبقى. وإذا عجبتك النتيجة، نكتبها في مشروعك.', 'We apply the whole plan to a temporary copy and count what is left. If you like the result, we write it to your project.'))), trial(id, { updates: upd(everything), refresh: [...new Set([...plan.refresh.names, ...also(everything)])] }, { label: L('جرّب الخطة كاملة', 'Try the whole plan'), main: true, risk: riskOf(everything) })),
     h('ol.stack', {}, steps),
-    routine.length > 0 && h('section.stack', {}, h('div.stack.tight', {}, h('h2', {}, L('تحديثات عادية', 'Routine updates')), h('p.soft', {}, L('ما لها علاقة بثغرات، بس تخليك قريب من آخر إصدار.', 'Not related to vulnerabilities; they keep you close to the latest release.'))), h('div.list', {}, routine)));
+    (plan.routineMinor.items.length > 0 || plan.routineMajor.items.length > 0) && h('p', {}, h('a', { href: viewHref('updates') }, L('وفيه تحديثات مو أمنية، شوفها في قسم التحديثات', 'There are also updates that are not about security, on the Updates screen'))));
 }
+
+/** Newer releases without a security reason. Kept apart from the plan, so that neither hides the other. */
+export function updatesTab(r, id) {
+  const { routineMinor: small, routineMajor: big } = r.plan;
+  const npm = r.project.manager === 'npm';
+  const upd = (items) => ({ updates: items.map((i) => ({ key: i.key, to: i.to })), refresh: also(items) });
+  const wishOf = (items, kind) => Object.fromEntries(items.filter((i) => (kind === 'major' ? i.kind === 'major' : true)).map((i) => [i.name, { from: i.from, to: i.to, kind }]));
+  const raise = (wish, label, main) => h(`button.btn${main ? '.main' : ''}`, { type: 'button', onclick: () => { Object.assign(wished, { id, wish: wish() }); location.hash = viewHref('fix'); } }, icon('up'), label);
+  const byHand = (kids) => h('details', {}, h('summary', {}, L('أو سوّها بنفسك', 'Or do it yourself')), h('div.in.stack', {}, kids));
+  const rows = (items, inGroup) => (items.length > 6 ? h('details.small', {}, h('summary', {}, count(items.length, 'pkg')), h('div.moves', {}, items.map((i) => moveRow(i, id, inGroup)))) : h('div.moves', {}, items.map((i) => moveRow(i, id, inGroup))));
+
+  const major = (g) => {
+    const t = groupTitle(g), first = Number(t.from.split('.')[0]) + 1, last = Number(t.to.split('.')[0]);
+    // Angular climbs one major at a time, so it can also stop on the way.
+    const alone = g.items.length === 1 && g.items[0];
+    const stop = g.guide.length > 0 && last > first && h('select.input', { 'aria-label': L('إلى أي إصدار', 'Up to which major') }, Array.from({ length: last - first + 1 }, (_, k) => last - k).map((v) => h('option', { value: v }, L(`إلى ${v}`, `Up to ${v}`))));
+    const wish = () => { const w = wishOf(g.items, 'major'); if (stop && Number(stop.value) < last) w['@angular/core'].to = `${stop.value}.0.0`; return w; };
+    return h('section.card.step.stack.tone-off', {}, h('div.row.between', {}, h('h3.row', {}, alone ? h('a.pkg', { href: `${pkgHref(id, alone.key)}/${alone.to}` }, t.name) : h('span', {}, t.name), move(t.from, t.to), alone ? !alone.prod && h('span.chip', {}, L('للتطوير فقط', 'dev only')) : h('span.chip', {}, L(`${count(g.items.length, 'pkg')} مع بعض`, `${count(g.items.length, 'pkg')} together`))),
+      g.items[0].introduces?.length > 0 && h('span.small.sev.moderate', {}, icon('moderate'), L('فيها ثغرات معروفة', 'has known vulnerabilities'))),
+      !alone && rows(g.items, true), h('div.row', {}, stop, raise(wish, L('ارفعها لي', 'Upgrade it for me'), true)),
+      byHand([g.commands.map(command), groupNotes(g, npm), trial(id, upd(g.items), { risk: g.guide.length ? 'angular' : 'major' })]));
+  };
+  if (!small.items.length && !big.items.length) return h('div.note.tone-ok', {}, L('ما فيه إصدارات أحدث تناسب مشروعك الحين.', 'There are no newer releases that suit your project right now.'), big.blocked.length > 0 && held(big.blocked, id));
+  return h('div.stack', {},
+    h('div.card.stack.tight', {}, h('h2', {}, L('تحديثات مو أمنية', 'Updates that are not about security')), h('p.soft', {}, L('إصدارات أحدث من مكتباتك: مزايا جديدة وإصلاحات. مو مستعجلة، وارفع اللي تبيه بس.', 'Newer releases of your packages, with new features and fixes. No rush; take only the ones you want.')),
+      r.vulns.length > 0 && h('p', {}, L(`عندك ${count(r.vulns.length, 'vuln')}. الأفضل تبدأ بـ `, `You have ${count(r.vulns.length, 'vuln')}. Better start with `), h('a', { href: viewHref('plan') }, L('الخطة الأمنية', 'the security plan')), '.')),
+    small.items.length > 0 && h('section.card.step.stack.tone-ok', {}, h('div.row.between', {}, h('h2', {}, L('تحديثات خفيفة', 'Small updates')), h('span.small.soft', {}, count(small.items.length, 'pkg'))), h('p.soft', {}, L('نفس الإصدار الرئيسي، فالمفروض كودك يشتغل بدون تعديل.', 'Same major version, so your code should keep working.')),
+      rows(small.items), h('div', {}, raise(() => wishOf(small.items, 'minor'), L('حدّثها كلها لي', 'Update them all for me'), true)), byHand([small.commands.map(command), trial(id, upd(small.items))])),
+    big.groups.length > 0 && h('div.row.between', {}, h('div.stack.tight', {}, h('h2', {}, L('إصدارات جديدة', 'New major versions')), h('p.soft', {}, L('فيها تغييرات ممكن تحتاج تعديل في الكود. اضغط اسم المكتبة وشوف وش الجديد.', 'These can need changes in your code. Open a package to see what is new.'))),
+      big.groups.length > 1 && raise(() => wishOf(big.items, 'major'), L('ارفعها كلها لي', 'Upgrade them all for me'))),
+    big.groups.map(major),
+    big.blocked.length > 0 && held(big.blocked, id));
+}
+const held = (list, id) => h('section.card.stack', {}, h('div.stack.tight', {}, h('h2', {}, L('ما تترفع الحين', 'Cannot move yet')), h('p.soft', {}, L('لها إصدار أحدث، بس مكتبة ثانية عندك ما تدعمه.', 'A newer release exists, but another package of yours does not support it.'))),
+  h('div.moves', {}, list.map((b) => h('div.move', {}, h('span.grow.row', {}, h('a.pkg', { href: pkgHref(id, b.key) }, b.name), move(b.from, b.to)), b.by && h('span.small', {}, h('a.pkg', { href: pkgHref(id, b.by.key) }, `${b.by.name}@${b.by.version}`), L(' تتطلب ', ' requires '), h('span.ver', {}, `${b.by.needs} ${b.by.range}`))))));
+
 function filters(...kids) { return h('div.row.filters', { role: 'search' }, kids); }
 export function vulnsTab(r, id) {
   if (!r.vulns.length) return h('div.card', {}, r.verdict === 'incomplete' ? L('الفحص ما اكتمل، فما نقدر نعرض نتيجة.', 'The scan is incomplete, so there is nothing to show.') : L('ما فيه ثغرات معروفة.', 'No known vulnerabilities.'));

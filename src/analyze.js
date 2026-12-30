@@ -13,7 +13,7 @@ import { scanUsage } from './usage.js';
 import { SEVERITIES, WEIGHT, compatible, diffType, writeJson } from './util.js';
 
 /** Raise this when the report's shape changes: older saved reports are then scanned again instead of shown. */
-export const SCHEMA = 4;
+export const SCHEMA = 5;
 
 export async function loadGraph(project) {
   const read = (f) => fs.readFile(path.join(project.dir, f), 'utf8');
@@ -328,7 +328,8 @@ function buildPlan({ graph, targetOf, packages, vulns, packs, db, finder, reach,
   };
   const minorGroups = stage(states.refresh, states.minor), majorGroups = stage(states.minor, states.major);
   const minor = flat(minorGroups), major = flat(majorGroups);
-  const blocked = big.blocked.map((b) => ({ ...b, name: pkgOf.get(b.key).name, from: pkgOf.get(b.key).installed }));
+  const named = (list) => list.map((b) => ({ ...b, name: pkgOf.get(b.key).name, from: pkgOf.get(b.key).installed }));
+  const blocked = named(big.blocked);
 
   // What each stage really clears: a vulnerability is gone only once no direct dependency brings it in any more.
   const known = vulns.filter((v) => v.directs.length).map((v) => v.key);
@@ -376,11 +377,12 @@ function buildPlan({ graph, targetOf, packages, vulns, packs, db, finder, reach,
     };
   });
 
-  // Everything else may follow the latest releases, as long as it still fits what the plan above installs.
+  // Newer releases that have nothing to do with vulnerabilities, kept apart from the plan above. A small security
+  // fix does not hide that a new major is out, so majors are looked for in every package.
   const moved = new Set([...minor, ...major].map((x) => x.key));
-  const newest = (kind) => goalsOf((p) => (moved.has(p.key) ? [] : p.targets.filter((t) => (kind === 'major') === (t.diff === 'major')).map((t) => t.version).reverse().slice(0, 1)));
+  const newest = (kind) => goalsOf((p) => (kind === 'minor' && moved.has(p.key) ? [] : p.targets.filter((t) => (kind === 'major') === (t.diff === 'major')).map((t) => t.version).reverse().slice(0, 1)));
   const easy = aligner.reach(states.major, newest('minor'), { minorOnly: true, fixed: moved });
-  const hard = aligner.reach(states.major, newest('major'), { fixed: moved });
+  const hard = aligner.reach(states.major, newest('major'));
   const routineMinor = stage(states.major, easy.state), routineMajor = stage(states.major, hard.state);
 
   // The version to show as "recommended" is the one the plan ends up with, not what suits the package alone.
@@ -398,7 +400,7 @@ function buildPlan({ graph, targetOf, packages, vulns, packs, db, finder, reach,
     blocked,
     unfixable: { items: unfixable.filter((i) => !remove.some((x) => x.name === i.name && !x.via.length)), override: pinList.length ? overrideSnippet(manager, pinList) : null },
     routineMinor: { items: flat(routineMinor), groups: routineMinor, commands: batch(routineMinor) },
-    routineMajor: { items: flat(routineMajor), groups: routineMajor },
+    routineMajor: { items: flat(routineMajor), groups: routineMajor, blocked: named(hard.blocked) },
   };
 }
 

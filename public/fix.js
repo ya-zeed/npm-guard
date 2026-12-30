@@ -1,14 +1,14 @@
 /** The "fix it for me" screen: connect opencode, watch the repair, and see what it did. */
 import { L, api, command, count, date, errorText, h, icon } from './ui.js';
-import { move, sev, vulnCard } from './parts.js';
+import { move, sev, viewHref, vulnCard } from './parts.js';
 import * as oc from './opencode.js';
-import { live, repair, reply, stop, undoAll } from './doctor.js';
+import { live, repair, reply, stop, undoAll, wished } from './doctor.js';
 
 const total = (t) => (t ? t.total : 0);
 const spin = () => h('i.lamp');
 
 /* ---------- connecting ---------- */
-function connectCard(r, start) {
+function connectCard(r, start, wish) {
   const box = h('div.stack');
   const alive = () => box.isConnected;
   let state = null;
@@ -41,15 +41,16 @@ function connectCard(r, start) {
       h('option', { value: '' }, m.current ? L(`الافتراضي عندك: ${m.current}`, `Your default: ${m.current}`) : L('الافتراضي في opencode', 'opencode’s default')),
       m.groups.map((g) => h('optgroup', { label: g.name }, g.models.map((x) => h('option', { value: x.id, selected: x.id === oc.settings.model }, x.name)))));
     return [
-      h('div.row.between', {}, h('h2', {}, L('جاهز يصلح مشروعك', 'Ready to repair your project')), h('span.pill.tone-ok', {}, h('i.lamp'), `opencode ${version}`)),
+      h('div.row.between', {}, h('h2', {}, wish ? L('جاهز يرفع مكتباتك', 'Ready to upgrade your packages') : L('جاهز يصلح مشروعك', 'Ready to repair your project')), h('span.pill.tone-ok', {}, h('i.lamp'), `opencode ${version}`)),
       h('ul.bul.stack.tight', {}, [
-        L('يحدّث المكتبات المصابة، ويحذف الخبيثة، ويستبدل اللي ما لها حل.', 'Updates vulnerable packages, removes malicious ones, and replaces those with no fix.'),
+        wish ? L('يرفع اللي اخترته بس، والمكتبات المربوطة فيه.', 'Moves only what you chose, and the packages linked to it.') : L('يحدّث المكتبات المصابة، ويحذف الخبيثة، ويستبدل اللي ما لها حل.', 'Updates vulnerable packages, removes malicious ones, and replaces those with no fix.'),
         L('يعدّل كودك إذا التحديث يحتاج، ويثبّت المكتبات ويبني المشروع على جهازك بعد كل خطوة.', 'Changes your code where an update needs it, and installs and builds the project on your computer after every step.'),
         L('الخطوة اللي تخرّب مشروعك وما تنصلح، ترجع مثل ما كانت ونكمل اللي بعدها.', 'A step that breaks the project and cannot be repaired is taken back, and the next one goes on.'),
         L('ناخذ نسخة من ملفاتك قبل، وترجّعها كلها بضغطة.', 'Your files are copied first, and one click brings them all back.')].map((t) => h('li', {}, t))),
+      wish && wishList(wish),
       h('label.stack.tight', {}, h('span', {}, L('الموديل', 'Model')), pick),
-      h('p.small.soft', {}, L('أجزاء من كودك تروح للموديل اللي تختاره. لو تبيها ما تطلع من جهازك، اختر موديل محلي. ملفات \u2066.env\u2069 ما يقرأها.', 'Parts of your code are sent to the model you choose. To keep them on this computer, choose a local one. It does not read .env files.')),
-      h('div', {}, h('button.btn.main', { type: 'button', onclick: (e) => { e.currentTarget.disabled = true; start(oc.settings.model); } }, icon('wrench'), L('ابدأ الإصلاح', 'Start the repair'))),
+      h('p.small.soft', {}, L('أجزاء من كودك تروح للموديل اللي تختاره. لو تبيها ما تطلع من جهازك، اختر موديل محلي. وممنوع عليه يقرأ ملفات \u2066.env\u2069', 'Parts of your code are sent to the model you choose. To keep them on this computer, choose a local one. It does not read .env files.')),
+      h('div.row', {}, h('button.btn.main', { type: 'button', onclick: (e) => { e.currentTarget.disabled = true; start(oc.settings.model); } }, icon('wrench'), wish ? L('ابدأ الرفع', 'Start the upgrade') : L('ابدأ الإصلاح', 'Start the repair')), wish && h('a.btn', { href: viewHref('updates') }, L('إلغاء', 'Cancel'))),
     ];
   };
   const look = async () => {
@@ -66,11 +67,19 @@ function connectCard(r, start) {
   return h('section.card.stack', {}, box);
 }
 
+const wishList = (wish) => {
+  const all = Object.entries(wish), core = wish['@angular/core'];
+  // Everything else in the family follows the core, one major at a time.
+  const list = core?.kind === 'major' ? [['Angular', { from: core.from.split('.')[0], to: core.to.split('.')[0] }], ...all.filter(([n]) => !/^@angular(-devkit)?\//.test(n))] : all;
+  return h('div.moves', {}, list.slice(0, 12).map(([name, w]) => h('div.move', {}, h('span.grow', {}, h('span.pkg', {}, name)), move(w.from, w.to))), list.length > 12 && h('p.small.soft', {}, L(`و${list.length - 12} غيرها`, `and ${list.length - 12} more`)));
+};
+
 /* ---------- what happened ---------- */
 const STATUS = {
   doing: () => ['wait', L('شغالين عليها', 'Working on it')], fixed: () => ['ok', L('تمت', 'Done')], undone: () => ['bad', L('ما نجحت، ورجّعناها', 'Did not work, taken back')],
   split: () => ['off', L('ما نفعت مع بعض، فجربناها وحدة وحدة', 'Did not work together, so tried one by one')],
-  useless: () => ['off', L('ما حلت شيء، ورجّعناها', 'Solved nothing, taken back')], attention: () => ['bad', L('انحذفت، ويحتاج تدخلك', 'Removed, needs you')], stopped: () => ['off', L('توقفت، ورجّعناها', 'Stopped, taken back')],
+  worse: () => ['off', L('تجيب ثغرات جديدة، فرجّعناها', 'Brings new vulnerabilities, taken back')],
+  useless: () => ['off', L('ما لها فايدة، ورجّعناها', 'Made no difference, taken back')], attention: () => ['bad', L('انحذفت، ويحتاج تدخلك', 'Removed, needs you')], stopped: () => ['off', L('توقفت، ورجّعناها', 'Stopped, taken back')],
 };
 const titleOf = (s) => ({
   remove: L(`حذف حزمة خبيثة: ${s.title}`, `Remove malicious package: ${s.title}`), minor: s.title ? L(`تحديث متوافق: ${s.title}`, `Compatible update: ${s.title}`) : L('التحديثات المتوافقة', 'Compatible updates'),
@@ -86,7 +95,7 @@ function stageRow(s) {
     h('div.row.between', {}, h('h3.row', {}, h('i.lamp'), h('span', {}, titleOf(s)), s.from && s.to && move(s.from, s.to)), h('span.small.soft', {}, label)),
     s.status === 'fixed' && h('div.row.small', {}, gone > 0 && h('span.sev.good', {}, icon('good'), L(`حل ${count(gone, 'vuln')}`, `Fixed ${count(gone, 'vuln')}`)), (s.checks || []).map((c) => h('span.chip', {}, `${checkName(c.name)} ✓`)), !s.checks?.length && h('span.soft', {}, L('ما فيه بناء ولا اختبارات تأكد النتيجة، جرّبها بنفسك', 'No build or tests to confirm it; try it yourself'))),
     s.note && h('p.note.saying', { dir: 'auto' }, s.note),
-    s.items?.length > 0 && h('details.small', {}, h('summary', {}, count(s.items.length, 'pkg')), h('div.moves', {}, s.items.map((i) => h('div.move', {}, h('span.pkg.grow', {}, i.name), s.kind !== 'angular' && move(i.from, i.to))))),
+    s.items?.length > 0 && h('details.small', {}, h('summary', {}, count(s.items.length, 'pkg')), h('div.moves', {}, s.items.map((i) => h('div.move', {}, h('span.grow', {}, h('span.pkg', {}, i.name)), s.kind !== 'angular' && move(i.from, i.to))))),
     s.error && s.status !== 'fixed' && h('details.small', {}, h('summary', {}, L('وش الخطأ اللي طلع', 'What went wrong')), h('pre.wrap.small', {}, s.error)));
 }
 
@@ -119,12 +128,14 @@ function resultCard(r, id, run, again) {
   // Going back would bring the malicious package back, and installing it could run it.
   const evil = run.stages.some((s) => s.kind === 'remove');
   const broken = run.checks.filter((c) => c.base === false);
+  const up = run.stages.filter((s) => s.status === 'fixed').length, down = run.missed?.length || 0;
   const head = {
-    done: left ? L(`خلصنا، وباقي ${count(left, 'vuln')}`, `Finished, ${count(left, 'vuln')} left`) : L('خلصنا، وما بقى ولا ثغرة معروفة', 'Finished, no known vulnerability left'),
+    done: run.wish ? (down ? (up ? L('خلصنا، وفيه اللي ما ارتفع', 'Finished, but not everything moved') : L('ما قدرنا نرفعها', 'It could not be upgraded')) : up ? L('خلصنا، وارتفعت مكتباتك', 'Finished, your packages are up to date') : L('ما فيه شيء يحتاج رفع', 'There was nothing to move')) : left ? L(`خلصنا، وباقي ${count(left, 'vuln')}`, `Finished, ${count(left, 'vuln')} left`) : L('خلصنا، وما بقى ولا ثغرة معروفة', 'Finished, no known vulnerability left'),
     stopped: L('وقّفناه، واللي خلص باقي', 'Stopped; finished steps are kept'), failed: L('وقف قبل ما يكمل', 'It stopped before the end'), undone: L('رجّعنا مشروعك مثل ما كان', 'Your project is back to how it was'),
   }[run.status];
-  return h(`section.card.stack.applied.tone-${run.status === 'done' ? (left ? 'wait' : 'ok') : bad ? 'bad' : 'off'}`, {},
-    h('div.stack.tight', {}, h('h2', {}, head), run.before && run.after && run.status !== 'undone' && h('p', {}, L(`كانت ${count(total(run.before), 'vuln')}، وصارت ${count(total(run.after), 'vuln')}.`, `It was ${count(total(run.before), 'vuln')}, now ${count(total(run.after), 'vuln')}.`)), h('p.small.soft', {}, date(run.at, true))),
+  return h(`section.card.stack.applied.tone-${run.status === 'done' ? ((run.wish ? down : left) ? 'wait' : 'ok') : bad ? 'bad' : 'off'}`, {},
+    h('div.stack.tight', {}, h('h2', {}, head), run.before && run.after && run.status !== 'undone' && (!run.wish || total(run.before) !== total(run.after)) && h('p', {}, L(`كانت ${count(total(run.before), 'vuln')}، وصارت ${count(total(run.after), 'vuln')}.`, `It was ${count(total(run.before), 'vuln')}, now ${count(total(run.after), 'vuln')}.`)), h('p.small.soft', {}, date(run.at, true))),
+    run.status === 'done' && down > 0 && h('p', {}, L('ما ارتفعت: ', 'Did not move: '), h('span.mono', {}, run.missed.slice(0, 10).join(', '))),
     bad && errorText(run.error),
     run.status !== 'undone' && broken.length > 0 && h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('هذا كان خربان قبل نبدأ، فما قدرنا نعتمد عليه: ', 'This was already failing before we started, so it could not be relied on: '), h('code', {}, broken.map((c) => c.command).join(', '))), h('details.small', {}, h('summary', {}, L('الخطأ', 'The error')), h('pre.wrap.small', {}, broken[0].output || ''))),
     run.status !== 'undone' && !run.checks.length && h('p.note.tone-wait', {}, L('مشروعك ما فيه أمر بناء ولا اختبارات، فما قدرنا نتأكد إنه يشتغل. جرّبه بنفسك.', 'Your project has no build or test script, so we could not confirm that it works. Try it yourself.')),
@@ -137,20 +148,21 @@ function resultCard(r, id, run, again) {
 /* ---------- the screen ---------- */
 export function fixTab(r, id) {
   const root = h('div.stack');
-  const start = async (fresh, model) => {
-    const ran = await repair(id, r, { fresh, model }).catch((e) => { live.problem = e; return true; });
+  const start = async (fresh, model, wish) => {
+    Object.assign(wished, { id: null, wish: null });
+    const ran = await repair(id, r, { fresh, model, wish }).catch((e) => { live.problem = e; return true; });
     if (!ran) root.prepend(h('p.note.tone-wait', {}, L('الإصلاح شغال في تبويب ثاني.', 'The repair is running in another tab.')));
   };
   const running = () => {
     const { run } = live;
     const log = h('pre.log', { 'aria-hidden': 'true' }, live.events.slice(-7).join('\n'));
     return [h('section.card.stack.tone-wait.is-busy', {},
-      h('div.row.between', {}, h('h2.row', {}, h('i.lamp'), L('نصلح مشروعك', 'Repairing your project')), h('button.btn', { type: 'button', disabled: live.stopping, onclick: stop }, L('وقّف', 'Stop'))),
+      h('div.row.between', {}, h('h2.row', {}, h('i.lamp'), run?.wish ? L('نرفع مكتباتك', 'Upgrading your packages') : L('نصلح مشروعك', 'Repairing your project')), h('button.btn', { type: 'button', disabled: live.stopping, onclick: stop }, L('وقّف', 'Stop'))),
       h('p', { role: 'status' }, live.now), live.events.length > 0 && log,
       h('p.small.soft', {}, L('خل هذي الصفحة وopencode مفتوحين. لو تقفلت، نكمل من نفس الخطوة. ولا تعدّل في ملفات المشروع لين نخلص.', 'Keep this page and opencode open. If the page closes, it carries on from the same step. Do not edit the project until it is finished.'))),
     live.asks.map((a) => h('section.card.stack.applied.tone-wait', { role: 'alert' }, h('h2', {}, L('opencode يستأذنك', 'opencode asks for permission')), h('pre.wrap.mono', {}, a.text),
       h('div.row', {}, h('button.btn.main', { type: 'button', onclick: () => reply(a, 'once') }, L('اسمح مرة', 'Allow once')), h('button.btn', { type: 'button', onclick: () => reply(a, 'always') }, L('اسمح دايم', 'Always allow')), h('button.btn', { type: 'button', onclick: () => reply(a, 'reject') }, L('لا', 'No'))))),
-    run?.before && h('p.soft', {}, L(`بدينا بـ ${count(total(run.before), 'vuln')}`, `Started with ${count(total(run.before), 'vuln')}`), run.stages.findLast((s) => s.after)?.after && L(`، والحين ${count(total(run.stages.findLast((s) => s.after).after), 'vuln')}.`, `, now ${count(total(run.stages.findLast((s) => s.after).after), 'vuln')}.`)),
+    run?.before && !run.wish && h('p.soft', {}, L(`بدينا بـ ${count(total(run.before), 'vuln')}`, `Started with ${count(total(run.before), 'vuln')}`), run.stages.findLast((s) => s.after)?.after && L(`، والحين ${count(total(run.stages.findLast((s) => s.after).after), 'vuln')}.`, `, now ${count(total(run.stages.findLast((s) => s.after).after), 'vuln')}.`)),
     run && h('ol.stack', {}, [...run.stages].reverse().map(stageRow))];
   };
   const idle = async () => {
@@ -165,13 +177,14 @@ export function fixTab(r, id) {
         } }, icon('wrench'), L('كمّل', 'Carry on')))), h('ol.stack', {}, [...run.stages].reverse().map(stageRow)));
       return;
     }
-    const connect = () => root.replaceChildren(connectCard(r, (m) => start(true, m)));
-    if (run) {
+    const connect = (wish) => root.replaceChildren(connectCard(r, (m) => start(true, m, wish), wish));
+    if (wished.id === id && wished.wish) connect(wished.wish);
+    else if (run) {
       const waits = run.status === 'undone' && sessionStorage.getItem(`install-${id}`);
-      root.replaceChildren(...[resultCard(r, id, run, connect), waits && h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('الملفات رجعت. شغّل هذا عشان ترجع المكتبات القديمة بعد:', 'The files are back. Run this to get the old packages back too:')), command(run.install)),
+      root.replaceChildren(...[resultCard(r, id, run, () => connect(run.wish)), waits && h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('الملفات رجعت. شغّل هذا عشان ترجع المكتبات القديمة بعد:', 'The files are back. Run this to get the old packages back too:')), command(run.install)),
         run.status !== 'undone' && run.stages.length > 0 && h('ol.stack', {}, run.stages.map(stageRow)), run.status !== 'undone' && changesCard(id),
-        run.status === 'done' && r.vulns.length > 0 && h('section.card.stack', {}, h('h2', {}, L('اللي بقى', 'What is left')), r.vulns.slice(0, 20).map((v) => h('details.small', {}, h('summary', {}, h('span.pkg', {}, v.name), ' ', sev(v.severity)), vulnCard(v))))].filter(Boolean));
-    } else if (!r.vulns.length) root.replaceChildren(h('div.note.tone-ok', {}, L('ما فيه ثغرات معروفة نصلحها.', 'There is no known vulnerability to repair.')));
+        run.status === 'done' && !run.wish && r.vulns.length > 0 && h('section.card.stack', {}, h('h2', {}, L('اللي بقى', 'What is left')), r.vulns.slice(0, 20).map((v) => h('details.small', {}, h('summary', {}, h('span.pkg', {}, v.name), ' ', sev(v.severity)), vulnCard(v))))].filter(Boolean));
+    } else if (!r.vulns.length) root.replaceChildren(h('div.note.tone-ok', {}, L('ما فيه ثغرات معروفة نصلحها. ', 'There is no known vulnerability to repair. '), h('a', { href: viewHref('updates') }, L('شوف التحديثات العادية', 'See the ordinary updates'))));
     else connect();
   };
   const draw = () => {

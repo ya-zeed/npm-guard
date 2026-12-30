@@ -1,15 +1,15 @@
 import { L, api, applyLang, count, date, errorText, h, icon, lang, setLang } from './ui.js';
 import { SEV, nav, sev, viewHref } from './parts.js';
-import { ALERTS, alertsTab, packagesTab, planTab, vulnsTab } from './views.js';
+import { ALERTS, alertsTab, packagesTab, planTab, updatesTab, vulnsTab } from './views.js';
 import { card, mapView } from './canvas.js';
 import { inspect } from './inspector.js';
 import { toMarkdown } from './report.js';
 import { openAdd } from './add.js';
 import { fixTab } from './fix.js';
-import { live } from './doctor.js';
+import { live, wished } from './doctor.js';
 
 const top = document.getElementById('top'), work = document.getElementById('work'), status = document.getElementById('status');
-const VIEWS = { map: () => [L('الخريطة', 'Map'), 'map'], fix: () => [L('أصلحه لي', 'Fix it for me'), 'wrench'], plan: () => [L('خطة التحديث', 'Update plan'), 'list'], vulns: () => [L('الثغرات', 'Vulnerabilities'), 'shield'], packages: () => [L('المكتبات', 'Packages'), 'table'], alerts: () => [L('تنبيهات', 'Warnings'), 'bell'] };
+const VIEWS = { map: () => [L('الخريطة', 'Map'), 'map'], fix: () => [L('أصلحه لي', 'Fix it for me'), 'wrench'], plan: () => [L('الخطة الأمنية', 'Security plan'), 'list'], updates: () => [L('التحديثات', 'Updates'), 'up'], vulns: () => [L('الثغرات', 'Vulnerabilities'), 'shield'], packages: () => [L('المكتبات', 'Packages'), 'table'], alerts: () => [L('تنبيهات', 'Warnings'), 'bell'] };
 
 let projects = [];
 let report = null;
@@ -68,7 +68,7 @@ function drawStatus() {
   }
   const tone = { danger: 'bad', warn: 'wait', ok: 'ok', incomplete: 'wait' }[r.verdict];
   status.className = `statusbar tone-${tone}`;
-  status.replaceChildren(...[h('i.lamp'), h('span', {}, L(`${count(r.totals.all, 'pkg')}، ${r.totals.outdated} من المباشرة لها إصدار أحدث.`, `${count(r.totals.all, 'pkg')}, ${r.totals.outdated} direct with a newer release.`)), h('span.when', {}, `${L('آخر فحص', 'Scanned')} ${date(r.scannedAt, true)}`), h('span.spacer'),
+  status.replaceChildren(...[h('i.lamp'), h(r.totals.outdated ? 'a' : 'span', { href: r.totals.outdated ? viewHref('updates') : null }, L(`${count(r.totals.all, 'pkg')}، ${r.totals.outdated} من المباشرة لها إصدار أحدث.`, `${count(r.totals.all, 'pkg')}, ${r.totals.outdated} direct with a newer release.`)), h('span.when', {}, `${L('آخر فحص', 'Scanned')} ${date(r.scannedAt, true)}`), h('span.spacer'),
     r.alerts.length > 0 && h('a.problems-btn.tone-wait', { href: viewHref('alerts') }, icon('bell'), `${L('تنبيهات', 'Warnings')} ${r.alerts.length}`),
     r.vulns.length > 0 && h(`a.problems-btn.tone-${tone}`, { href: viewHref('vulns') }, icon('circleAlert'), count(r.vulns.length, 'vuln'))].filter(Boolean));
 }
@@ -185,7 +185,7 @@ function verdict(r) {
   const fixes = r.plan.remove.length + r.plan.refresh.names.length + r.plan.minor.items.length + r.plan.major.items.length + r.plan.unfixable.items.length;
   return h(`section.notice.tone-${tone}`, {}, h('div', {}, h('strong', {}, title), h('p', {}, text)),
     r.vulns.length > 0 && h('div.row', {}, SEV.filter((s) => r.severity[s]).map((s) => sev(s, r.severity[s]))),
-    fixes > 0 && nav.view !== 'fix' && h('a.btn.main', { href: viewHref('fix') }, icon('wrench'), L('أصلحه لي', 'Fix it for me')));
+    fixes > 0 && nav.view !== 'fix' && h('a.btn.main', { href: viewHref('fix'), onclick: () => { wished.wish = null; } }, icon('wrench'), L('أصلحه لي', 'Fix it for me')));
 }
 function sourceNotes(r) {
   const out = [];
@@ -201,12 +201,13 @@ async function project(id, key, to, mine) {
   if (report?.id !== id) { report = null; shown = null; stage(); }
   if (!await ensureReport(id, mine) || mine !== token) return;
   const r = report;
+  if (nav.view !== 'fix') wished.wish = null; // walked away without starting it
   document.title = `${r.project.name} · npm-guard`;
   drawTop(); drawStatus();
   if (shown !== `${id}/${nav.view}`) {
     shown = `${id}/${nav.view}`;
     map = nav.view === 'map' ? mapView(r) : null;
-    const body = { fix: fixTab, plan: planTab, vulns: vulnsTab, packages: packagesTab, alerts: alertsTab }[nav.view];
+    const body = { fix: fixTab, plan: planTab, updates: updatesTab, vulns: vulnsTab, packages: packagesTab, alerts: alertsTab }[nav.view];
     stage(verdict(r), sourceNotes(r), map ? map.el : h('div.page', { tabindex: -1 }, h('div.in', {}, body(r, id))));
   }
   work.classList.toggle('has-inspector', Boolean(key));

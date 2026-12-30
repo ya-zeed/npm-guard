@@ -255,11 +255,12 @@ tbody tr:hover { background: rgba(255, 255, 255, .025); }
 .center { flex: 1; display: grid; place-content: center; grid-template-columns: min(30rem, calc(100% - 32px)); padding: 24px 0; overflow: auto; }
 
 @media (max-width: 1500px) { .pill .long { display: none; } }
-@media (max-width: 1400px) { .views .btn:not([aria-current]) span, .pill .long { display: none; } }
-@media (max-width: 860px) {
+/* The sections keep their names: when they do not fit next to the rest, they get a row of their own. */
+@media (max-width: 1560px) {
   .topbar { flex-wrap: wrap; }
   .views { order: 9; width: 100%; margin: 0; padding: 0; border: 0; overflow-x: auto; }
-  .views .btn span { display: inline !important; }
+}
+@media (max-width: 860px) {
   .workspace.has-inspector { grid-template-columns: minmax(0, 1fr); }
   .workspace.has-inspector .stage { display: none; }
   .inspector { width: 100%; border: 0; }

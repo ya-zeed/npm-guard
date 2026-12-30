@@ -8,6 +8,8 @@ import { groupTitle } from './parts.js';
 import * as oc from './opencode.js';
 
 const ROUNDS = 3, MAX_STAGES = 40;
+/** Newer releases somebody asked for on the updates screen, on their way to the repair screen. */
+export const wished = { id: null, wish: null };
 export const live = { id: null, dir: null, run: null, now: '', events: [], asks: [], stopping: false, problem: null };
 const changed = () => document.dispatchEvent(new CustomEvent('repair', { detail: live.id }));
 const say = (text) => { live.now = text; changed(); };
@@ -23,12 +25,12 @@ export function stop() { live.stopping = true; say(L('نوقف، ونرجّع ا
 export async function reply(ask, how) { await oc.answer(live.dir, ask, how).catch(() => {}); live.asks = live.asks.filter((a) => a.id !== ask.id); changed(); }
 
 /** One run per project, also across tabs. Returns false when another tab is at it. */
-export function repair(id, report, { fresh, model }) {
+export function repair(id, report, { fresh, model, wish }) {
   const job = async (lock) => {
     if (!lock) return false;
     Object.assign(live, { id, dir: report.host, run: null, now: '', events: [], asks: [], stopping: false, problem: null });
     changed();
-    try { await main(report, fresh, model); } catch (e) { live.problem = e; } finally {
+    try { await main(report, fresh, model, wish); } catch (e) { live.problem = e; } finally {
       const done = live.id;
       live.id = null; live.asks = [];
       document.dispatchEvent(new CustomEvent('repair', { detail: done }));
@@ -82,12 +84,46 @@ async function check(stage) {
 
 /* ---------- which step is next ---------- */
 const itemKey = (i) => `${i.name}@${i.to}`;
+const majorOf = (v) => Number(v.split('.')[0]);
+const short = (items) => items.map(({ name, from, to }) => ({ name, from, to }));
+const body = (items, refresh = []) => ({ updates: items.map((i) => ({ key: i.key, to: i.to })), refresh: [...new Set([...refresh, ...items.flatMap((i) => i.also || [])])] });
+const triedKeys = () => new Set(live.run.stages.flatMap((s) => s.keys));
+/** Angular goes up one major at a time, as far as `last`. */
+function angularStage(g, last, tried) {
+  const core = g.items.find((i) => i.name === '@angular/core');
+  const to = majorOf(core.from) + 1, key = `angular:${to}`;
+  return to > majorOf(last) || tried.has(key) ? null : { kind: 'angular', keys: [key], title: 'Angular', from: String(to - 1), to: String(to), major: to, core: core.key, last: core.to, items: short(g.items), command: g.guide[0] };
+}
+
+/** What to run for newer releases: only what was asked for. `wish` is { package name: { to, kind } }. */
+export function nextUpgrade(r) {
+  const { run } = live, { plan } = r, tried = triedKeys();
+  const asked = (g, kind) => g.items.some((i) => run.wish[i.name]?.kind === kind && !tried.has(itemKey(i)));
+  // On the way up a release can turn out to be vulnerable, and then the next one is part of the security plan.
+  const small = [...plan.routineMinor.groups, ...plan.minor.groups].filter((g) => asked(g, 'minor'));
+  if (small.length && !run.single && !tried.has('batch')) {
+    const items = [...new Map(small.flatMap((g) => g.items).map((i) => [i.key, i])).values()];
+    // The keys of a batch must not count as tried for the single steps after it.
+    return { kind: 'minor', keys: small.length > 1 ? ['batch'] : items.map(itemKey), title: small.length > 1 ? '' : groupTitle(small[0]).name, items: short(items), body: body(items), commands: small.flatMap((g) => g.commands), batch: small.length > 1 };
+  }
+  if (small.length) return { kind: 'minor', keys: small[0].items.map(itemKey), title: groupTitle(small[0]).name, items: short(small[0].items), body: body(small[0].items), commands: small[0].commands };
+  // Frameworks first: the packages around them follow once they are up.
+  for (const g of [...plan.routineMajor.groups, ...plan.major.groups].sort((a, b) => b.guide.length - a.guide.length)) {
+    if (g.guide.length) {
+      const wanted = run.wish['@angular/core'];
+      const s = wanted?.kind === 'major' && angularStage(g, wanted.to, tried);
+      if (s) return s;
+      continue;
+    }
+    if (asked(g, 'major')) { const t = groupTitle(g); return { kind: 'major', keys: g.items.map(itemKey), title: t.name, from: t.from, to: t.to, items: short(g.items), body: body(g.items), commands: g.commands }; }
+  }
+  return null;
+}
 function nextStage(r) {
+  if (live.run.wish) return nextUpgrade(r);
   const { run } = live, { plan } = r;
-  const tried = new Set(run.stages.flatMap((s) => s.keys));
+  const tried = triedKeys();
   const fresh = (kind, keys, rest) => (keys.length && keys.every((k) => tried.has(k)) ? null : { kind, keys, ...rest });
-  const body = (items, refresh = []) => ({ updates: items.map((i) => ({ key: i.key, to: i.to })), refresh: [...new Set([...refresh, ...items.flatMap((i) => i.also || [])])] });
-  const short = (items) => items.map(({ name, from, to }) => ({ name, from, to }));
 
   for (const m of plan.remove) {
     const direct = m.commands.length > 0;
@@ -105,10 +141,8 @@ function nextStage(r) {
   }
   for (const g of plan.major.groups) {
     const t = groupTitle(g);
-    const core = g.items.find((i) => i.name === '@angular/core');
-    if (g.guide.length && core) {
-      const to = Number(core.from.split('.')[0]) + 1;
-      const s = fresh('angular', [`angular:${to}`], { title: 'Angular', from: String(to - 1), to: String(to), major: to, core: core.key, last: core.to, items: short(g.items), command: g.guide[0] });
+    if (g.guide.length) {
+      const s = angularStage(g, g.items.find((i) => i.name === '@angular/core').to, tried);
       if (s) return s;
       continue;
     }
@@ -275,9 +309,12 @@ async function doStage(r, stage) {
     if (problem) { stage.error = `${problem.command}\n${problem.output}`.slice(0, 200) + (problem.output.length > 200 ? `\n…\n${problem.output.slice(-1500)}` : ''); }
     // Malware never comes back, even when the project needs a hand afterwards.
     if (stage.kind === 'remove') { stage.status = problem ? 'attention' : 'fixed'; return now; }
-    const useless = stage.kind !== 'angular' && score(now) >= score(r);
-    if (!problem && !useless) { stage.status = 'fixed'; return now; }
-    stage.status = stage.batch ? 'split' : problem ? 'undone' : 'useless';
+    // A security step has to solve something; an upgrade has to happen, and must not bring in vulnerabilities.
+    const still = (i) => now.packages.some((p) => p.name === i.name && p.installed === i.from);
+    const useless = stage.kind !== 'angular' && (run.wish ? stage.items.every(still) : score(now) >= score(r));
+    const worse = Boolean(run.wish) && stage.kind !== 'angular' && score(now) > score(r);
+    if (!problem && !useless && !worse) { stage.status = 'fixed'; return now; }
+    stage.status = stage.batch ? 'split' : problem ? 'undone' : worse ? 'worse' : 'useless';
   } catch (e) {
     if (e.code === 'stopped') { stage.status = 'stopped'; await goBack(stage).catch(() => {}); throw e; }
     stage.error = `${e.code || ''} ${e.detail || e.message || ''}`.trim();
@@ -295,11 +332,12 @@ async function doStage(r, stage) {
   return rescan();
 }
 
-async function main(report, fresh, model) {
+async function main(report, fresh, model, wish) {
   say(L('نحفظ نسخة من مشروعك…', 'Saving a copy of your project…'));
   if (fresh) live.run = await api(path('/start'), { model, lang, manager: report.project.manager });
   else live.run = (await api(path(''))).run;
   const { run } = live;
+  if (fresh && wish) { run.wish = wish; await persist(); }
   run.status = 'running';
   changed();
   tools = await oc.openSession(live.dir, 'npm-guard: commands');
@@ -316,6 +354,7 @@ async function main(report, fresh, model) {
     say(L('نشوف وش اللي شغال في مشروعك قبل نبدأ…', 'Seeing what works in your project before we start…'));
     // Malicious code must be gone before anything is installed or built.
     if (!run.ready) {
+      if (run.wish && r.plan.remove.length) throw Object.assign(new Error('malware'), { code: 'malware-first', detail: r.plan.remove.map((m) => m.name).join(', ') });
       while (r.plan.remove.length) {
         const s = nextStage(r);
         if (s?.kind !== 'remove') break;
@@ -340,6 +379,8 @@ async function main(report, fresh, model) {
       await persist();
     }
     run.after = tally(r);
+    // Say what was asked for and is still not there, whatever the reason.
+    if (run.wish) run.missed = Object.entries(run.wish).filter(([name, w]) => r.packages.some((p) => p.name === name && (w.kind === 'major' && majorOf(w.to) > 0 ? majorOf(p.installed) < majorOf(w.to) : p.installed === w.from))).map(([name]) => name);
     run.status = 'done';
   } catch (e) {
     run.status = e.code === 'stopped' ? 'stopped' : 'failed';

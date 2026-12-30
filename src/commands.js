@@ -46,7 +46,9 @@ export function angularSteps(manager, items) {
   if (!core) return [];
   const major = (v) => Number(v.split('.')[0]);
   const run = { pnpm: 'pnpm ng', yarn: 'yarn ng', 'yarn-berry': 'yarn ng', bun: 'bunx ng' }[manager] || 'npx ng';
-  const with_ = ['@angular/core', '@angular/cli', '@angular/material'].filter((n) => items.some((i) => i.name === n));
+  const has = (n) => items.some((i) => i.name === n);
+  // Each of these brings the rest of its family along; the cdk belongs to material when both are there.
+  const with_ = ['@angular/core', '@angular/cli', has('@angular/material') ? '@angular/material' : '@angular/cdk'].filter(has);
   const out = [];
   for (let m = major(core.from) + 1; m <= major(core.to); m++) out.push(`${run} update ${with_.map((n) => `${n}@${m}`).join(' ')}`);
   return out;

@@ -141,6 +141,7 @@ export function errorText(e) {
     'model-error': L('الموديل ما رد. تأكد من اشتراكه أو اختر موديل ثاني:', 'The model did not answer. Check your account with it, or choose another:'),
     'too-long': L('الموديل أخذ وقت طويل فوقفناه.', 'The model took too long and was stopped.'),
     'install-failed': L('مشروعك ما يتثبّت من الأساس، قبل أي تحديث. صلّح هذا أول:', 'Your project does not install as it is, before any update. Solve this first:'),
+    'malware-first': L('عندك حزمة خبيثة. شغّل الإصلاح الأمني أول، ثم ارجع للتحديثات:', 'There is a malicious package. Run the security repair first, then come back to updates:'),
     'malware-left': L('فيه حزمة خبيثة ما قدرنا نحذفها، فوقفنا قبل ما نشغّل أي شيء من مشروعك:', 'A malicious package could not be removed, so we stopped before running anything from your project:'),
     'no-vulnerability-data': L('ما قدرنا نوصل لقاعدة الثغرات، فما نقدر نتأكد من النتيجة. جرّب بعد شوي.', 'The vulnerability database could not be reached, so results cannot be checked. Try again in a while.'),
     'no-host-path': L('ما نعرف مسار المشروع على جهازك.', 'The project’s path on your computer is not known.'),
