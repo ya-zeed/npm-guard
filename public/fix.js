@@ -2,10 +2,18 @@
 import { L, api, command, count, date, errorText, h, icon } from './ui.js';
 import { move, sev, viewHref, vulnCard } from './parts.js';
 import * as oc from './opencode.js';
-import { live, repair, reply, stop, undoAll, wished } from './doctor.js';
+import { installCommand, live, repair, reply, stop, undoAll, wished } from './doctor.js';
 
 const total = (t) => (t ? t.total : 0);
 const spin = () => h('i.lamp');
+/** Installing or building can be quiet for minutes; a running clock shows that it has not frozen. */
+function clock() {
+  const el = h('span.small.soft.num', { 'aria-hidden': 'true' });
+  const tick = () => { const s = Math.floor((Date.now() - (live.since || Date.now())) / 1000); el.textContent = s < 5 ? '' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  tick();
+  const timer = setInterval(() => { if (el.isConnected) tick(); else clearInterval(timer); }, 1000);
+  return el;
+}
 
 /* ---------- connecting ---------- */
 function connectCard(r, start, wish) {
@@ -139,6 +147,7 @@ function resultCard(r, id, run, again) {
     bad && errorText(run.error),
     run.status !== 'undone' && broken.length > 0 && h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('هذا كان خربان قبل نبدأ، فما قدرنا نعتمد عليه: ', 'This was already failing before we started, so it could not be relied on: '), h('code', {}, broken.map((c) => c.command).join(', '))), h('details.small', {}, h('summary', {}, L('الخطأ', 'The error')), h('pre.wrap.small', {}, broken[0].output || ''))),
     run.status !== 'undone' && !run.checks.length && h('p.note.tone-wait', {}, L('مشروعك ما فيه أمر بناء ولا اختبارات، فما قدرنا نتأكد إنه يشتغل. جرّبه بنفسك.', 'Your project has no build or test script, so we could not confirm that it works. Try it yourself.')),
+    run.status !== 'undone' && run.npmFlag && h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('فيه مكتبة عندك ما تدعم نسخ المكتبات الثانية، فـ npm يرفض التثبيت العادي. إذا ثبّت بنفسك استخدم:', 'One of your packages does not support the versions of the others, so npm refuses a plain install. When you install yourself, use:')), command(installCommand(run))),
     run.skipped.length > 0 && h('p.small.soft', {}, L('ما دخلت في النسخة لأنها كبيرة أو مقفلة: ', 'Not part of the copy because they are large or unreadable: '), h('span.mono', {}, run.skipped.join(', '))),
     h('div.row', {}, h('button.btn.main', { type: 'button', onclick: again }, icon('wrench'), run.status === 'undone' ? L('ابدأ من جديد', 'Start again') : L('شغّله مرة ثانية', 'Run it again')),
       run.status !== 'undone' && !evil && h('button.btn', { type: 'button', onclick: (e) => undo(false, e) }, icon('refresh'), L('رجّع كل شيء مثل ما كان', 'Undo everything'))),
@@ -150,15 +159,19 @@ export function fixTab(r, id) {
   const root = h('div.stack');
   const start = async (fresh, model, wish) => {
     Object.assign(wished, { id: null, wish: null });
-    const ran = await repair(id, r, { fresh, model, wish }).catch((e) => { live.problem = e; return true; });
-    if (!ran) root.prepend(h('p.note.tone-wait', {}, L('الإصلاح شغال في تبويب ثاني.', 'The repair is running in another tab.')));
+    const ran = await repair(id, r, { fresh, model, wish }).catch((e) => { live.failed = { id, error: e }; return true; });
+    if (!ran) live.failed = { id, error: { code: 'other-tab' } };
+    if (live.failed?.id !== id || !root.isConnected) return;
+    // It did not begin: say why, with the same choice ready to try again.
+    if (wish) Object.assign(wished, { id, wish });
+    draw();
   };
   const running = () => {
     const { run } = live;
     const log = h('pre.log', { 'aria-hidden': 'true' }, live.events.slice(-7).join('\n'));
     return [h('section.card.stack.tone-wait.is-busy', {},
       h('div.row.between', {}, h('h2.row', {}, h('i.lamp'), run?.wish ? L('نرفع مكتباتك', 'Upgrading your packages') : L('نصلح مشروعك', 'Repairing your project')), h('button.btn', { type: 'button', disabled: live.stopping, onclick: stop }, L('وقّف', 'Stop'))),
-      h('p', { role: 'status' }, live.now), live.events.length > 0 && log,
+      h('p.row', {}, h('span', { role: 'status' }, live.now), clock()), live.events.length > 0 && log,
       h('p.small.soft', {}, L('خل هذي الصفحة وopencode مفتوحين. لو تقفلت، نكمل من نفس الخطوة. ولا تعدّل في ملفات المشروع لين نخلص.', 'Keep this page and opencode open. If the page closes, it carries on from the same step. Do not edit the project until it is finished.'))),
     live.asks.map((a) => h('section.card.stack.applied.tone-wait', { role: 'alert' }, h('h2', {}, L('opencode يستأذنك', 'opencode asks for permission')), h('pre.wrap.mono', {}, a.text),
       h('div.row', {}, h('button.btn.main', { type: 'button', onclick: () => reply(a, 'once') }, L('اسمح مرة', 'Allow once')), h('button.btn', { type: 'button', onclick: () => reply(a, 'always') }, L('اسمح دايم', 'Always allow')), h('button.btn', { type: 'button', onclick: () => reply(a, 'reject') }, L('لا', 'No'))))),
@@ -169,7 +182,8 @@ export function fixTab(r, id) {
     const { run } = await api(`/projects/${id}/fix`);
     if (live.id === id) return draw();
     if (run?.status === 'running') {
-      root.replaceChildren(h('section.card.stack.applied.tone-wait', {}, h('h2', {}, L('الإصلاح ما كمل', 'The repair is not finished')), h('p', {}, L('الصفحة تقفلت وهو شغال. نكمل من نفس الخطوة؟', 'The page was closed while it was running. Carry on from the same step?')),
+      const failed = live.failed?.id === id && errorText(live.failed.error);
+      root.replaceChildren(failed || '', h('section.card.stack.applied.tone-wait', {}, h('h2', {}, L('الإصلاح ما كمل', 'The repair is not finished')), h('p', {}, L('الصفحة تقفلت وهو شغال. نكمل من نفس الخطوة؟', 'The page was closed while it was running. Carry on from the same step?')),
         h('div', {}, h('button.btn.main', { type: 'button', onclick: async (e) => {
           const btn = e.currentTarget;
           btn.disabled = true;
@@ -177,11 +191,12 @@ export function fixTab(r, id) {
         } }, icon('wrench'), L('كمّل', 'Carry on')))), h('ol.stack', {}, [...run.stages].reverse().map(stageRow)));
       return;
     }
-    const connect = (wish) => root.replaceChildren(connectCard(r, (m) => start(true, m, wish), wish));
+    const failed = live.failed?.id === id && h('section.card.stack.applied.tone-bad', { role: 'alert' }, h('h2', {}, L('ما قدرنا نبدأ', 'It could not start')), errorText(live.failed.error));
+    const connect = (wish) => root.replaceChildren(...[failed, connectCard(r, (m) => start(true, m, wish), wish)].filter(Boolean));
     if (wished.id === id && wished.wish) connect(wished.wish);
     else if (run) {
       const waits = run.status === 'undone' && sessionStorage.getItem(`install-${id}`);
-      root.replaceChildren(...[resultCard(r, id, run, () => connect(run.wish)), waits && h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('الملفات رجعت. شغّل هذا عشان ترجع المكتبات القديمة بعد:', 'The files are back. Run this to get the old packages back too:')), command(run.install)),
+      root.replaceChildren(...[failed, resultCard(r, id, run, () => connect(run.wish)), waits && h('div.note.stack.tight.tone-wait', {}, h('p', {}, L('الملفات رجعت. شغّل هذا عشان ترجع المكتبات القديمة بعد:', 'The files are back. Run this to get the old packages back too:')), command(installCommand(run))),
         run.status !== 'undone' && run.stages.length > 0 && h('ol.stack', {}, run.stages.map(stageRow)), run.status !== 'undone' && changesCard(id),
         run.status === 'done' && !run.wish && r.vulns.length > 0 && h('section.card.stack', {}, h('h2', {}, L('اللي بقى', 'What is left')), r.vulns.slice(0, 20).map((v) => h('details.small', {}, h('summary', {}, h('span.pkg', {}, v.name), ' ', sev(v.severity)), vulnCard(v))))].filter(Boolean));
     } else if (!r.vulns.length) root.replaceChildren(h('div.note.tone-ok', {}, L('ما فيه ثغرات معروفة نصلحها. ', 'There is no known vulnerability to repair. '), h('a', { href: viewHref('updates') }, L('شوف التحديثات العادية', 'See the ordinary updates'))));

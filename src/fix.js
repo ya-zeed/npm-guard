@@ -40,7 +40,8 @@ const exists = (f) => fs.access(f).then(() => true, () => false);
 
 export async function startRun(project, { model, lang, manager = 'npm' }) {
   await assertWritable(project, ['package.json']);
-  await points.forget(project.id);
+  await points.canSave(project);
+  await points.forget(project.id); // the last run can no longer be undone from here on
   const saved = await points.save(project, 'start');
   const has = (f) => exists(path.join(project.dir, f));
   const run = {

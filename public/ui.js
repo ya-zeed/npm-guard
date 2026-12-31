@@ -139,6 +139,7 @@ export function errorText(e) {
     'opencode-version': L('اللي رد على هذا المنفذ مو نسخة opencode نعرفها. حدّث opencode، أو تأكد من رقم المنفذ:', 'What answers on this port is not a version of opencode we know. Update opencode, or check the port number:'),
     'opencode-error': L('opencode رجّع خطأ:', 'opencode returned an error:'),
     'model-error': L('الموديل ما رد. تأكد من اشتراكه أو اختر موديل ثاني:', 'The model did not answer. Check your account with it, or choose another:'),
+    'other-tab': L('فيه إصلاح شغال على هذا المشروع في تبويب ثاني. كمّل هناك، أو اقفل التبويب الثاني وجرّب.', 'A run on this project is open in another tab. Go on there, or close that tab and try again.'),
     'too-long': L('الموديل أخذ وقت طويل فوقفناه.', 'The model took too long and was stopped.'),
     'install-failed': L('مشروعك ما يتثبّت من الأساس، قبل أي تحديث. صلّح هذا أول:', 'Your project does not install as it is, before any update. Solve this first:'),
     'malware-first': L('عندك حزمة خبيثة. شغّل الإصلاح الأمني أول، ثم ارجع للتحديثات:', 'There is a malicious package. Run the security repair first, then come back to updates:'),

@@ -69,3 +69,11 @@ test('forced versions join the ones already there, all or by name', async () => 
   await override(p, { file: 'pnpm-workspace.yaml', code: 'overrides:\n  "b": "^2.0.0"' });
   assert.match(await read(p, 'pnpm-workspace.yaml'), /# mine[\s\S]*- x[\s\S]*overrides:\n {2}b: \^2\.0\.0/);
 });
+test('a file that could not be saved is never deleted on the way back', async () => {
+  const p = await project('d', { 'a.js': 'a', 'big.bin': 'x'.repeat(5_000_001) });
+  assert.deepEqual((await points.save(p, 'start')).skipped, ['big.bin']);
+  await fs.writeFile(path.join(p.dir, 'big.bin'), 'small now');
+  await fs.writeFile(path.join(p.dir, 'a.js'), 'changed');
+  assert.deepEqual((await points.restore(p, 'start', 'undone')).map((c) => c.file), ['a.js']);
+  assert.equal(await read(p, 'big.bin'), 'small now');
+});

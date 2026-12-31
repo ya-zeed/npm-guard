@@ -10,11 +10,11 @@ import * as oc from './opencode.js';
 const ROUNDS = 3, MAX_STAGES = 40;
 /** Newer releases somebody asked for on the updates screen, on their way to the repair screen. */
 export const wished = { id: null, wish: null };
-export const live = { id: null, dir: null, run: null, now: '', events: [], asks: [], stopping: false, problem: null };
+export const live = { id: null, dir: null, run: null, now: '', events: [], asks: [], stopping: false, failed: null };
 const changed = () => document.dispatchEvent(new CustomEvent('repair', { detail: live.id }));
-const say = (text) => { live.now = text; changed(); };
+const say = (text) => { if (live.now !== text) live.since = Date.now(); live.now = text; changed(); };
 const shown = new Set(); // tool calls already on the list
-const event = (text) => { if (live.events.at(-1) !== text) { live.events.push(text); live.events.splice(0, live.events.length - 60); } changed(); };
+const event = (text) => { if (live.events.at(-1) !== text) { live.events.push(text); live.since = Date.now(); live.events.splice(0, live.events.length - 60); } changed(); };
 const path = (p) => `/projects/${live.id}/fix${p}`;
 const persist = () => api(path('/save'), { run: live.run });
 const stopped = () => live.stopping;
@@ -28,13 +28,13 @@ export async function reply(ask, how) { await oc.answer(live.dir, ask, how).catc
 export function repair(id, report, { fresh, model, wish }) {
   const job = async (lock) => {
     if (!lock) return false;
-    Object.assign(live, { id, dir: report.host, run: null, now: '', events: [], asks: [], stopping: false, problem: null });
+    Object.assign(live, { id, dir: report.host, run: null, now: '', events: [], asks: [], stopping: false, failed: null });
     changed();
-    try { await main(report, fresh, model, wish); } catch (e) { live.problem = e; } finally {
-      const done = live.id;
+    try { await main(report, fresh, model, wish); } catch (e) { live.failed = { id, error: e }; } finally {
       live.id = null; live.asks = [];
-      document.dispatchEvent(new CustomEvent('repair', { detail: done }));
-      document.dispatchEvent(new CustomEvent('repair-ended', { detail: done }));
+      document.dispatchEvent(new CustomEvent('repair', { detail: id }));
+      // When it never began there is nothing new to scan, only a reason to show.
+      if (live.run) document.dispatchEvent(new CustomEvent('repair-ended', { detail: id }));
     }
     return true;
   };
@@ -61,13 +61,26 @@ async function rescan() {
 const tally = (r) => ({ total: r.vulns.length, ...r.severity });
 const score = (r) => r.severity.critical * 1e6 + r.severity.high * 1e4 + r.severity.moderate * 100 + r.severity.low;
 
-async function install() {
-  say(L('نثبّت المكتبات على جهازك…', 'Installing the packages on your computer…'));
-  const { install: cmd } = live.run;
-  let r = await sh(cmd);
-  if (!r.ok && cmd === 'npm install') r = await sh('npm install --force');
+/**
+ * One package that lags behind can make npm refuse every install, whatever is being updated. Find the flag this
+ * project needs once, and stay with it. `what` are packages to add.
+ */
+async function npmInstall(what = '') {
+  const { run } = live;
+  let r;
+  for (const flag of new Set([run.npmFlag || '', '', ' --force', ' --legacy-peer-deps'])) {
+    r = await sh(`npm install${flag}${what}`);
+    if (r.ok) { run.npmFlag = flag; break; }
+  }
   return r;
 }
+async function install() {
+  say(L('نثبّت المكتبات على جهازك…', 'Installing the packages on your computer…'));
+  return live.run.install === 'npm install' ? npmInstall() : sh(live.run.install);
+}
+const run1 = (command) => (command.startsWith('npm install ') ? npmInstall(command.slice(11).replace(/ --(force|legacy-peer-deps)\b/g, '')) : sh(command));
+/** The install command that works for this project. */
+export const installCommand = (run) => run.install + (run.npmFlag || '');
 /** Run every check; the ones that worked before the repair have to work now. */
 async function check(stage) {
   const results = [];
@@ -203,7 +216,7 @@ async function brief(r, stage, problem) {
     override: () => `To get rid of known vulnerabilities, safe versions of these nested packages were forced in package.json: ${stage.names.join(', ')}.`,
     replace: () => `The package ${stage.title} has known vulnerabilities that no release we can move to fixes:\n${r.vulns.filter((v) => stage.vulns?.includes(v.key)).slice(0, 15).map((v) => `- ${v.name} ${v.versions.join(', ')}: ${v.title} (${v.severity}, ${v.id})`).join('\n')}\n\nFiles that use it:\n${usedIn(r, [stage.title])}\n\nGet rid of the vulnerable code: replace ${stage.title} with a maintained alternative or a built-in, change every place that uses it, then uninstall it. Look at the versions with \`npm view\` before you pick one. If it is a tool the project cannot do without and there is no good alternative, change nothing and say so.`,
   }[stage.kind];
-  return `${await head()}\n\n${checksText()}${failing}\n\n${problem ? 'Fix the cause in the code, then run the failing command again to make sure.' : 'Then run the checks.'}\n\n${rules()}`;
+  return `${await head()}\n\nPackages are installed with \`${installCommand(live.run)}\`. ${checksText()}${failing}\n\n${problem ? 'Fix the cause in the code, then run the failing command again to make sure.' : 'Then run the checks.'}\n\n${rules()}`;
 }
 
 const VERB = { edit: (t) => t('يعدّل', 'Editing'), write: (t) => t('يكتب', 'Writing'), patch: (t) => t('يعدّل', 'Editing'), apply_patch: (t) => t('يعدّل', 'Editing'), read: (t) => t('يقرأ', 'Reading'), bash: () => '$', shell: () => '$', grep: (t) => t('يبحث عن', 'Searching for'), glob: (t) => t('يبحث عن', 'Looking for'), webfetch: (t) => t('يفتح', 'Opening') };
@@ -230,7 +243,7 @@ async function ask(stage, text) {
 /* ---------- doing one step ---------- */
 async function write(stage) {
   const tail = (r) => ({ command: r.command, output: r.output });
-  const all = async (commands) => { for (const c of commands) { const r = await sh(c); if (!r.ok) return tail({ command: c, output: r.output }); } return null; };
+  const all = async (commands) => { for (const c of commands) { const r = await run1(c); if (!r.ok) return tail({ command: c, output: r.output }); } return null; };
   if (stage.kind === 'remove') return all(stage.commands.map((c) => (/^(npm|pnpm|bun|yarn)\b/.test(c) ? `${c} --ignore-scripts` : c)));
   if (stage.kind === 'override') {
     await api(path('/override'), { names: stage.names });
@@ -258,8 +271,8 @@ async function angular(stage) {
   if (!r.ok) return { command: stage.command, output: r.output };
   if (others.length && live.run.install === 'npm install') {
     const names = others.map((x) => `${x.name}@${x.to}`).join(' ');
-    const o = await sh(`npm install --force ${names}`);
-    if (!o.ok) return { command: `npm install --force ${names}`, output: o.output };
+    const o = await npmInstall(` ${names}`);
+    if (!o.ok) return { command: `npm install ${names}`, output: o.output };
   }
   return null;
 }
@@ -340,8 +353,8 @@ async function main(report, fresh, model, wish) {
   if (fresh && wish) { run.wish = wish; await persist(); }
   run.status = 'running';
   changed();
-  tools = await oc.openSession(live.dir, 'npm-guard: commands');
   try {
+    tools = await oc.openSession(live.dir, 'npm-guard: commands');
     const half = run.stages.at(-1);
     if (half?.status === 'doing') {
       // The page was closed in the middle of a step: start that step over.
@@ -399,7 +412,7 @@ export async function undoAll(id, report, run, force) {
   Object.assign(live, { dir: report.host, run });
   try {
     const s = await oc.openSession(report.host, 'npm-guard: undo');
-    const { ok } = await oc.shell(report.host, s, run.install, { stopped: () => false });
+    const { ok } = await oc.shell(report.host, s, installCommand(run), { stopped: () => false });
     await api(`/projects/${id}/fix/restore`, { point: 'start' }); // installing may touch the lockfile
     return ok;
   } catch { return false; }

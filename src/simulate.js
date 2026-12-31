@@ -50,7 +50,7 @@ export async function simulate(project, { updates = [], refresh = [] }, keep) {
       // npm 10 can crash while weighing peers. Skip that once, then let a normal install put them in place.
       await reset();
       await npm([...args, '--legacy-peer-deps'], dir);
-      return npm(['install', '--force'], dir);
+      return npm(['install', '--force'], dir).catch((e) => { if (!crash(e) && e.code !== 'ERESOLVE') throw e; });
     };
     try {
       const byFolder = new Map();

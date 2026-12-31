@@ -8,9 +8,9 @@ import { config } from './config.js';
 import { sha, writeJson } from './util.js';
 
 // Installed or generated: rebuilt by the package manager and the build, never part of a save point.
-const NEVER = new Set(['node_modules', '.git', '.next', '.nuxt', '.angular', '.turbo', '.cache', '.svelte-kit', '.output', '.parcel-cache', '.pnpm-store', '.expo', '.vercel', 'bower_components', 'coverage']);
+const NEVER = new Set(['node_modules', '.git', '.next', '.nuxt', '.angular', '.turbo', '.cache', '.svelte-kit', '.output', '.parcel-cache', '.pnpm-store', '.expo', '.vercel', '.gradle', '.idea', '.vs', '.nx', 'Pods', 'bower_components', 'coverage']);
 const TOP_ONLY = new Set(['dist', 'build', 'out', 'target', 'www']); // real source folders can have these names further down
-const MAX_FILE = 5_000_000, MAX_TOTAL = 600_000_000, MAX_FILES = 40_000;
+const MAX_FILE = 5_000_000, MAX_TOTAL = 1_500_000_000, MAX_FILES = 80_000;
 const fail = (status, code, detail) => Object.assign(new Error(code), { status, code, detail });
 const isSecret = (name) => /^\.env(\.|$)/.test(name) && !/\.(example|sample|template)$/.test(name);
 
@@ -19,7 +19,7 @@ const object = (id, hash) => path.join(home(id), 'objects', hash.slice(0, 2), ha
 const pointFile = (id, point) => path.join(home(id), 'points', `${point}.json`);
 
 /** Every file of the project as { path: { hash, mode } }. `keep` receives the content of each. */
-async function look(project, keep) {
+async function look(project, keep, measure = false) {
   const files = {};
   const skipped = [];
   let total = 0, n = 0;
@@ -36,10 +36,19 @@ async function look(project, keep) {
       if (e.isDirectory()) {
         if (!NEVER.has(e.name) && !(tops.has(dir) && TOP_ONLY.has(e.name))) await walk(full);
       } else if (e.isFile() && !isSecret(e.name)) {
-        const stat = await fs.stat(full);
-        if (stat.size > MAX_FILE) { skipped.push(rel); continue; }
-        if (++n > MAX_FILES || (total += stat.size) > MAX_TOTAL) throw fail(422, 'too-large-to-save');
-        const data = await fs.readFile(full);
+        // A file can disappear or be locked while a dev server or an editor is open; the rest still counts.
+        let stat, data;
+        try {
+          stat = await fs.stat(full);
+          if (stat.size > MAX_FILE) { skipped.push(rel); continue; }
+          if (++n > MAX_FILES || (total += stat.size) > MAX_TOTAL) throw fail(422, 'too-large-to-save');
+          if (!measure) data = await fs.readFile(full);
+        } catch (e) {
+          if (e.status) throw e;
+          skipped.push(rel);
+          continue;
+        }
+        if (measure) continue;
         const hash = sha(data);
         files[rel] = { hash, mode: stat.mode & 0o777 };
         await keep?.(hash, data);
@@ -49,6 +58,9 @@ async function look(project, keep) {
   try { await walk(project.dir); } catch (e) { throw e.status ? e : fail(403, 'folder-no-access', e.path); }
   return { files, skipped };
 }
+
+/** Fail before anything is thrown away when the project cannot be saved. */
+export const canSave = (project) => look(project, null, true);
 
 export async function save(project, point) {
   const id = project.id;
@@ -71,7 +83,12 @@ export function compare(a, b) {
   const all = [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
   return all.filter((f) => a[f]?.hash !== b[f]?.hash).map((f) => ({ file: f, kind: !a[f] ? 'added' : !b[f] ? 'removed' : 'changed' }));
 }
-export const changedSince = async (project, point) => compare((await load(project.id, point)).files, (await look(project)).files);
+/** Files that could not be saved on one side say nothing about what changed: never report them, never delete them. */
+function differ(from, to) {
+  const unknown = [...from.skipped, ...to.skipped];
+  return compare(from.files, to.files).filter(({ file }) => !unknown.some((u) => (u.endsWith('/') ? file.startsWith(u) : file === u)));
+}
+export const changedSince = async (project, point) => differ(await load(project.id, point), await look(project));
 
 /** Follow no link on the way to a file: a folder may have been swapped for one since the save point. */
 async function plainParent(project, rel) {
@@ -86,10 +103,9 @@ async function plainParent(project, rel) {
 
 /** Put the files back as they were. What is there now is saved first under `backup`, so nothing is ever lost. */
 export async function restore(project, point, backup) {
-  const want = (await load(project.id, point)).files;
+  const saved = await load(project.id, point), want = saved.files;
   await save(project, backup);
-  const now = (await load(project.id, backup)).files;
-  const changes = compare(now, want);
+  const changes = differ(await load(project.id, backup), saved);
   for (const { file, kind } of changes) {
     if (file.split('/').includes('..')) throw fail(400, 'bad-path');
     const full = path.join(project.dir, file);
